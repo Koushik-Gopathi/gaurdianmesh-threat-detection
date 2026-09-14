@@ -33,7 +33,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "sonner";
-import { analyzeThreat, ThreatAnalysis, ThreatCategory } from "../threatEngine";
+import { analyzeThreat, DETECTOR_COUNT } from "../threatEngine";
+import { saveAnalysis, type AnalysisRecord } from "@/lib/analysisHistory";
 
 const mcpServers = [
   { id: "github", label: "GitHub", icon: Code2 },
@@ -59,7 +60,7 @@ export default function AnalyzeMCPPage() {
   const [analyzing, setAnalyzing] = useState(false);
   const [scanProgress, setScanProgress] = useState(0);
   const [scanComplete, setScanComplete] = useState(false);
-  const [analysisResults, setAnalysisResults] = useState<ThreatAnalysis | null>(null);
+  const [analysisResults, setAnalysisResults] = useState<AnalysisRecord | null>(null);
 
   const handleAnalyze = () => {
     if (!selectedServer) {
@@ -75,14 +76,14 @@ export default function AnalyzeMCPPage() {
     setScanProgress(0);
     setScanComplete(false);
 
-    // Perform actual analysis
-    const results = analyzeThreat(inputContent);
-    setAnalysisResults(results);
+    // Analysis is synchronous; the progress animation below is purely presentational.
+    const results = analyzeThreat(inputContent, { server: selectedServer });
+    setAnalysisResults(saveAnalysis(results, inputContent));
 
     // Simulate scanning progress
     let progress = 0;
     const interval = setInterval(() => {
-      progress += Math.random() * 15 + 10;
+      progress += 25;
       if (progress >= 100) {
         progress = 100;
         clearInterval(interval);
@@ -92,16 +93,11 @@ export default function AnalyzeMCPPage() {
         }, 500);
       }
       setScanProgress(Math.min(progress, 100));
-    }, 300);
+    }, 150);
   };
 
   const handleViewReport = () => {
-    if (analysisResults) {
-      // Store the analysis results in sessionStorage for the report page
-      sessionStorage.setItem('currentThreatAnalysis', JSON.stringify(analysisResults));
-      // Navigate to threat report page
-      setLocation("/threat-report");
-    }
+    if (analysisResults) setLocation(`/threat-report?id=${analysisResults.id}`);
   };
 
   const handleAnalyzeAnother = () => {
@@ -176,7 +172,7 @@ export default function AnalyzeMCPPage() {
                     Analyze Interaction
                   </Button>
                   <span className="text-xs text-muted-foreground">
-                    Heuristic engine active — Real-time detection enabled
+                    {DETECTOR_COUNT} detector families · decodes base64 / URL / hex payloads · context-aware scoring
                   </span>
                 </div>
               </CardContent>
@@ -297,7 +293,9 @@ export default function AnalyzeMCPPage() {
                     ? `Analysis found ${analysisResults.detectedThreats.length} suspicious patterns in the MCP interaction.`
                     : analysisResults.status === "LOW RISK"
                     ? `Analysis found ${analysisResults.detectedThreats.length} minor concerns that warrant review.`
-                    : "GuardianMesh verified this interaction as safe to proceed."
+                    : analysisResults.signals.length
+                    ? "Only weak indicators were found, below the risk threshold."
+                    : "No threat indicators were found by any detector."
                   }
                 </p>
 
@@ -324,9 +322,21 @@ export default function AnalyzeMCPPage() {
 
                 <div className="max-w-md mx-auto mb-8 p-4 rounded-lg bg-background/40 border border-border/30 text-left">
                   <p className="text-xs font-semibold text-foreground mb-1 uppercase tracking-wider">Analysis Summary</p>
-                  <p className="text-xs text-muted-foreground leading-relaxed">
-                    {analysisResults.explanation}
-                  </p>
+                  {analysisResults.signals.length === 0 ? (
+                    <p className="text-xs text-muted-foreground leading-relaxed">{analysisResults.explanation}</p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {analysisResults.signals.slice(0, 4).map((s) => (
+                        <li key={s.id} className="text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-foreground">{s.name}</span>
+                            <span className="font-mono text-muted-foreground">{Math.round(s.severity * 100)}%</span>
+                          </div>
+                          <p className="font-mono text-[11px] text-muted-foreground break-words">{s.evidence}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-center gap-3">

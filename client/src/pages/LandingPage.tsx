@@ -21,6 +21,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DETECTOR_COUNT } from "../threatEngine";
 
 const features = [
   {
@@ -56,10 +57,10 @@ const features = [
 ];
 
 const stats = [
-  { value: "99.7%", label: "Threat Detection Rate", sub: "Across all MCP interactions" },
-  { value: "<50ms", label: "Analysis Latency", sub: "Real-time inspection" },
-  { value: "10K+", label: "MCP Servers Protected", sub: "Enterprise deployments" },
-  { value: "0", label: "False Positives", sub: "Precision-first detection" },
+  { value: String(DETECTOR_COUNT), label: "Detector Families", sub: "Injection, exfiltration, code, secrets, phishing, supply chain" },
+  { value: "5", label: "Decoding Layers", sub: "base64 · URL · hex · unicode escapes · HTML entities" },
+  { value: "5", label: "MCP Context Profiles", sub: "GitHub, Gmail, Slack, Database, Filesystem" },
+  { value: "100%", label: "In-Browser", sub: "Content is analyzed locally, never uploaded" },
 ];
 
 const fadeUp = {

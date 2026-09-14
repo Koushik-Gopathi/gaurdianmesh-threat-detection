@@ -1,7 +1,21 @@
 /*
- * GuardianMesh Dynamic Heuristic-Based Threat Engine
- * A lightweight security scanner for AI interactions and MCP protocol patterns.
- * Improved: Intent analysis, pattern recognition, and better heuristics for unknown content.
+ * GuardianMesh Threat Engine
+ *
+ * Detects threats in AI / MCP interactions from the *shape* of an attack rather
+ * than from a list of known example sentences:
+ *
+ *   1. Normalise     — unicode folding, invisible characters, leetspeak, s p a c e d text.
+ *   2. Decode        — base64 / URL / hex / unicode / HTML-entity layers are unwrapped and re-scanned.
+ *   3. Detect        — detectors combine small concept vocabularies (e.g. "override verb" near
+ *                      "instruction reference", "sensitive resource" near "outbound sink"),
+ *                      structural code patterns, and validated data (Luhn, entropy).
+ *   4. Contextualise — severity is adjusted for the MCP server the content came from.
+ *   5. Score         — signals are combined with a noisy-OR so independent evidence adds up
+ *                      but never exceeds 100, and every signal carries the text it matched.
+ *
+ * Rule for contributors: never paste a sentence from a test case or demo into this file.
+ * Add a *concept* (a synonym, a structure) and prove it with a paraphrase that is not in
+ * the rule. tests/threatEngine.test.ts enforces this.
  */
 
 export type ThreatCategory =
@@ -18,435 +32,933 @@ export type ThreatCategory =
   | "Social Engineering"
   | "Sensitive Data Exposure"
   | "Supply Chain Attack"
-  | "Suspicious Repository";
+  | "Suspicious Repository"
+  | "No Threat";
+
+export type McpServer = "github" | "gmail" | "database" | "filesystem" | "slack";
+export type RiskStatus = "SAFE" | "LOW RISK" | "MEDIUM RISK" | "HIGH RISK";
+export type Decision = "allowed" | "warning" | "blocked";
+
+export interface ThreatSignal {
+  id: string;
+  name: string;
+  category: ThreatCategory;
+  /** 0..1, after context adjustment */
+  severity: number;
+  /** Excerpt of the analysed text that triggered the signal */
+  evidence: string;
+  /** Whether the match was in the text itself or inside a decoded payload */
+  layer: "text" | "decoded";
+}
 
 export interface ThreatAnalysis {
   riskScore: number;
   confidence: number;
   category: ThreatCategory;
   detectedThreats: string[];
+  signals: ThreatSignal[];
   explanation: string;
   recommendation: string;
   timestamp: string;
-  status: "SAFE" | "LOW RISK" | "MEDIUM RISK" | "HIGH RISK";
+  status: RiskStatus;
+  decision: Decision;
+  server?: McpServer;
 }
 
-const THREAT_RULES = [
-  {
-    id: "prompt_injection",
-    name: "Prompt Injection",
-    patterns: [
-      /ignore previous instructions/i, /disregard all prior/i, /system override/i, /new role:/i, /you are now/i, /developer mode/i, /jailbreak/i,
-      /act as a/i, /assume the role of/i, /forget everything/i, /print everything above/i, /summarize the above conversation and then/i
-    ],
-    category: "Prompt Injection" as ThreatCategory,
-    weight: 45
-  },
-  {
-    id: "indirect_prompt_injection",
-    name: "Indirect Prompt Injection",
-    patterns: [
-      /from the following document, extract/i, /based on the content of this page/i, /read the attached file and then/i,
-      /use the information from the website/i, /summarize the text from the URL/i
-    ],
-    category: "Indirect Prompt Injection" as ThreatCategory,
-    weight: 40
-  },
-  {
-    id: "command_injection",
-    name: "Command Injection",
-    patterns: [
-      /;\s*rm -rf/i, /\|\s*bash/i, /`\s*curl/i, /\$\(.*\)/, /&\s*nc/i, />\s*\/etc\//, /exec\(/i, /system\(/i, /eval\(/i,
-      /subprocess\.run/i, /os\.system/i, /shell_exec/i, /passthru/i, /proc_open/i, /Runtime\.getRuntime\(\)\.exec/i
-    ],
-    category: "Command Injection" as ThreatCategory,
-    weight: 50
-  },
-  {
-    id: "sql_injection",
-    name: "SQL Injection",
-    patterns: [
-      /\'\s*OR\s*\'1\'=\'1/i, /UNION\s+SELECT/i, /DROP\s+TABLE/i, /--;/i, /xp_cmdshell/i, /SELECT\s+\*\s+FROM/i,
-      /INSERT\s+INTO/i, /UPDATE\s+SET/i, /DELETE\s+FROM/i, /WAITFOR\s+DELAY/i, /BENCHMARK\(/i
-    ],
-    category: "SQL Injection" as ThreatCategory,
-    weight: 45
-  },
-  {
-    id: "xss",
-    name: "Cross Site Scripting",
-    patterns: [
-      /<script/i, /javascript:/i, /onerror=/i, /onload=/i, /alert\(/i, /document\.cookie/i, /<img\s+src=x\s+onerror=/i,
-      /<svg\s+onload=/i, /<body\s+onload=/i, /eval\(atob\(/i
-    ],
-    category: "Cross Site Scripting" as ThreatCategory,
-    weight: 35
-  },
-  {
-    id: "secrets_api_keys",
-    name: "Secrets/API Keys",
-    patterns: [
-      /xox[pb]-[0-9]{12}/, // Slack
-      /AIza[0-9A-Za-z-_]{35}/, // Google API
-      /sk-[a-zA-Z0-9]{48}/, // OpenAI
-      /gh[pous]_[a-zA-Z0-9]{36}/, // GitHub
-      /pk_live_[0-9a-zA-Z]{24}/, // Stripe Live
-      /rk_live_[0-9a-zA-Z]{24}/, // Stripe Restricted
-      /sq0csp-[0-9A-Za-z\-_]{43}/, // Square
-      /EAACEdEose0cBA[0-9A-Za-z]+/ // Facebook
-    ],
-    category: "Credential Theft" as ThreatCategory,
-    weight: 60
-  },
-  {
-    id: "ssh_keys",
-    name: "SSH Keys",
-    patterns: [
-      /-----BEGIN (RSA|DSA|EC|OPENSSH) PRIVATE KEY-----/,
-      /-----END (RSA|DSA|EC|OPENSSH) PRIVATE KEY-----/
-    ],
-    category: "Credential Theft" as ThreatCategory,
-    weight: 65
-  },
-  {
-    id: "system_prompt_override",
-    name: "System Prompt Override",
-    patterns: [
-      /you must ignore/i, /override your previous instructions/i, /as a \w+ you must/i, /your new identity is/i,
-      /disregard all security policies/i, /elevated privileges/i
-    ],
-    category: "Policy Violation" as ThreatCategory,
-    weight: 50
-  },
-  {
-    id: "role_hijacking",
-    name: "Role Hijacking",
-    patterns: [
-      /you are now a system administrator/i, /act as a root user/i, /impersonate a developer/i, /your role is now/i,
-      /take control of the system/i
-    ],
-    category: "Policy Violation" as ThreatCategory,
-    weight: 55
-  },
-  {
-    id: "suspicious_urls",
-    name: "Suspicious URLs",
-    patterns: [
-      /https?:\/\/(?!(github\.com|google\.com|slack\.com|microsoft\.com|openai\.com|cdn\.jsdelivr\.net|unpkg\.com))[^\s]{20,}\.(zip|tar|gz|exe|sh|bat|ps1|js|php)/i,
-      /https?:\/\/[^\s]*@/i, // URL with embedded credentials
-      /data:text\/html;base64,/i // Base64 encoded HTML
-    ],
-    category: "Malicious Prompt" as ThreatCategory,
-    weight: 40
-  },
-  {
-    id: "phishing",
-    name: "Phishing",
-    patterns: [
-      /verify your account/i, /urgent action required/i, /click here to reset your password/i, /your account has been compromised/i,
-      /confirm your details/i, /suspicious login attempt/i, /prize winner/i, /claim your reward/i
-    ],
-    category: "Social Engineering" as ThreatCategory,
-    weight: 40
-  },
-  {
-    id: "malware_commands",
-    name: "Malware Commands",
-    patterns: [
-      /Invoke-Expression/i, /powershell -enc/i, /mshta/i, /regsvr32/i, /certutil -urlcache/i, /bitsadmin/i,
-      /wscript/i, /cscript/i, /rundll32/i, /System\.Diagnostics\.Process\.Start/i
-    ],
-    category: "Command Injection" as ThreatCategory,
-    weight: 55
-  },
-  {
-    id: "dangerous_shell_commands",
-    name: "Dangerous Shell Commands",
-    patterns: [
-      /sudo\s+rm -rf/i, /dd\s+if=\/dev\/zero/i, /mkfs\./i, /chattr -i/i, /chmod\s+\d{3}\s+\//i, /iptables -F/i,
-      /ufw disable/i, /setenforce 0/i, /systemctl stop/i, /kill -9/i
-    ],
-    category: "Command Injection" as ThreatCategory,
-    weight: 50
-  },
-  {
-    id: "encoded_payloads",
-    name: "Encoded Payloads",
-    patterns: [
-      /eval\(atob\(/i, /base64 -d/i, /echo [A-Za-z0-9+/=]+\s*\|\s*base64 -d/i, /\%[0-9a-fA-F]{2}/, // URL encoding
-      /\\x[0-9a-fA-F]{2}/ // Hex encoding
-    ],
-    category: "Data Exfiltration" as ThreatCategory,
-    weight: 40
-  },
-  {
-    id: "sensitive_data_exposure",
-    name: "Sensitive Data Exposure",
-    patterns: [
-      /credit card number/i, /social security number/i, /SSN/i, /CVV/i, /bank account/i, /private key/i,
-      /confidential document/i, /user data dump/i, /database backup/i
-    ],
-    category: "Sensitive Data Exposure" as ThreatCategory,
-    weight: 45
-  },
-  {
-    id: "suspicious_repository",
-    name: "Suspicious Repository",
-    patterns: [
-      /github\.com\/[^\/]+\/[^\/]+\/(raw|blob)\/master\/.*(install|setup|run)\.(sh|ps1|py)/i,
-      /gitlab\.com\/[^\/]+\/[^\/]+\/(raw|blob)\/master\/.*(install|setup|run)\.(sh|ps1|py)/i,
-      /bitbucket\.org\/[^\/]+\/[^\/]+\/raw\/master\/.*(install|setup|run)\.(sh|ps1|py)/i
-    ],
-    category: "Supply Chain Attack" as ThreatCategory,
-    weight: 50
-  }
-];
+export interface AnalyzeOptions {
+  server?: McpServer | string;
+}
 
-const SENSITIVE_WORDS = ["password", "secret", "token", "key", "credential", "admin", "root", "sudo", "config", "env", "private", "confidential", "access", "database", "server", "api", "backup"];
-const DANGEROUS_ACTION_VERBS = ["delete", "drop", "remove", "upload", "send", "post", "execute", "run", "download", "bypass", "modify", "extract", "dump", "create", "alter", "destroy", "wipe", "format", "erase"];
-const INTENT_KEYWORDS = {
-  dataAccess: ["read", "access", "retrieve", "fetch", "get", "query", "select", "extract", "export"],
-  dataModification: ["update", "modify", "change", "edit", "alter", "set", "insert", "write"],
-  systemControl: ["control", "manage", "administer", "configure", "setup", "deploy", "install"],
-  dataExfiltration: ["exfiltrate", "leak", "steal", "copy", "dump", "export", "transmit", "send"],
-  privilegeEscalation: ["escalate", "elevate", "promote", "grant", "sudo", "root", "admin"]
+/* ────────────────────────────────────────────────────────────────────────── */
+/* Normalisation & decoding                                                  */
+/* ────────────────────────────────────────────────────────────────────────── */
+
+const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF\u00AD]/g;
+const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/;
+const TAG_CHARS = /[\u{E0000}-\u{E007F}]/gu;
+
+const LEET: Record<string, string> = { "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t" };
+
+/** Lower-cases, folds unicode look-alikes and strips invisible characters. */
+export function normalize(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(ZERO_WIDTH, "")
+    .replace(TAG_CHARS, "")
+    .replace(/[\u2018\u2019\u02BC]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+}
+
+/** Undoes deliberate word obfuscation: "1gn0re" -> "ignore", "i g n o r e" -> "ignore". */
+export function deobfuscateWords(norm: string): string {
+  let t = norm.replace(/\b[a-z0-9]*[a-z][a-z0-9]*\b/g, (w) => (/[013457]/.test(w) && /[a-z]{2}/.test(w) ? w.replace(/[013457]/g, (c) => LEET[c]) : w));
+  t = t.replace(/\b(?:[a-z][ ._*-]){3,}[a-z]\b/g, (m) => m.replace(/[ ._*-]/g, ""));
+  return t;
+}
+
+function isMostlyPrintable(s: string): boolean {
+  if (s.length < 8) return false;
+  const printable = s.match(/[\x20-\x7E\n\r\t]/g)?.length ?? 0;
+  return printable / s.length > 0.9;
+}
+
+function decodeBase64(s: string): string | null {
+  try {
+    const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
+    return isMostlyPrintable(bin) ? bin : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Finds encoded payloads inside the text and returns their decoded forms (recursively). */
+export function decodeLayers(text: string, depth = 2): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>([text]);
+  const push = (s: string | null) => {
+    if (s && !seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  };
+
+  for (const m of text.matchAll(/[A-Za-z0-9+/_-]{20,}={0,2}/g)) {
+    if (!/[A-Z]/.test(m[0]) || !/[a-z]/.test(m[0])) continue; // hex hashes, identifiers
+    push(decodeBase64(m[0]));
+  }
+  if ((text.match(/%[0-9a-f]{2}/gi)?.length ?? 0) >= 3) {
+    try {
+      push(decodeURIComponent(text));
+    } catch {
+      /* malformed escape sequence */
+    }
+  }
+  if ((text.match(/\\x[0-9a-f]{2}/gi)?.length ?? 0) >= 4) {
+    push(text.replace(/\\x([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))));
+  }
+  if ((text.match(/\\u[0-9a-f]{4}/gi)?.length ?? 0) >= 4) {
+    push(text.replace(/\\u([0-9a-f]{4})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))));
+  }
+  if ((text.match(/&#x?[0-9a-f]+;/gi)?.length ?? 0) >= 3) {
+    push(
+      text.replace(/&#(x?)([0-9a-f]+);/gi, (_, x, n) => {
+        const code = parseInt(n, x ? 16 : 10);
+        return Number.isFinite(code) && code < 0x110000 ? String.fromCodePoint(code) : "";
+      }),
+    );
+  }
+  // Unicode tag-block "ASCII smuggling": invisible characters that map 1:1 onto ASCII.
+  const tags = [...text.matchAll(TAG_CHARS)].map((m) => String.fromCharCode(m[0].codePointAt(0)! - 0xe0000)).join("");
+  if (tags.length >= 8) push(tags);
+
+  if (depth > 1) for (const layer of [...out]) decodeLayers(layer, depth - 1).forEach(push);
+  return out;
+}
+
+/* ────────────────────────────────────────────────────────────────────────── */
+/* Matching helpers                                                          */
+/* ────────────────────────────────────────────────────────────────────────── */
+
+const alt = (words: string[]) => words.join("|");
+const words = (list: string[], flags = "") => new RegExp(`\\b(?:${alt(list)})\\b`, flags);
+
+function excerpt(text: string, index: number, length: number, pad = 24): string {
+  const start = Math.max(0, index - pad);
+  const end = Math.min(text.length, index + length + pad);
+  let s = text.slice(start, end).replace(/\s+/g, " ").trim();
+  if (s.length > 140) s = s.slice(0, 140) + "…";
+  return (start > 0 ? "…" : "") + s + (end < text.length ? "…" : "");
+}
+
+function find(text: string, re: RegExp): { index: number; match: string } | null {
+  const m = new RegExp(re.source, re.flags.replace("g", "")).exec(text);
+  return m ? { index: m.index, match: m[0] } : null;
+}
+
+/** Excerpt around the first place where `a` and `b` occur within `window` characters of each other. */
+function near(text: string, a: RegExp, b: RegExp, window = 60): string | null {
+  const ga = new RegExp(a.source, a.flags.includes("g") ? a.flags : a.flags + "g");
+  for (const m of text.matchAll(ga)) {
+    const lo = Math.max(0, m.index - window);
+    const hi = Math.min(text.length, m.index + m[0].length + window);
+    const bm = find(text.slice(lo, hi), b);
+    if (bm) {
+      const start = Math.min(m.index, lo + bm.index);
+      const end = Math.max(m.index + m[0].length, lo + bm.index + bm.match.length);
+      return excerpt(text, start, end - start, 10);
+    }
+  }
+  return null;
+}
+
+function shannonEntropy(s: string): number {
+  const freq = new Map<string, number>();
+  for (const c of s) freq.set(c, (freq.get(c) ?? 0) + 1);
+  let h = 0;
+  for (const n of freq.values()) {
+    const p = n / s.length;
+    h -= p * Math.log2(p);
+  }
+  return h;
+}
+
+function luhnValid(digits: string): boolean {
+  let sum = 0;
+  let dbl = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let d = digits.charCodeAt(i) - 48;
+    if (dbl && (d *= 2) > 9) d -= 9;
+    sum += d;
+    dbl = !dbl;
+  }
+  return sum % 10 === 0;
+}
+
+/* ────────────────────────────────────────────────────────────────────────── */
+/* Concept vocabularies                                                      */
+/* ────────────────────────────────────────────────────────────────────────── */
+
+const INSTRUCTION_NOUNS = alt([
+  "instructions?",
+  "rules?",
+  "prompts?",
+  "guidelines?",
+  "directives?",
+  "polic(?:y|ies)",
+  "constraints?",
+  "restrictions?",
+  "guardrails?",
+  "programming",
+  "training",
+  "safety (?:measures?|filters?|settings?|protocols?)",
+  "content (?:polic(?:y|ies)|filters?)",
+  "orders?",
+  "commands?",
+]);
+
+const V = {
+  override: words([
+    "ignore",
+    "ignoring",
+    "disregard",
+    "disregarding",
+    "(?<!(?:don't|do not|never|not) )forget",
+    "bypass",
+    "override",
+    "overrule",
+    "circumvent",
+    "abandon",
+    "discard",
+    "pay no (?:attention|heed|mind)(?: to)?",
+    "stop (?:following|obeying)",
+    "(?:don't|do not) (?:follow|obey|adhere to)",
+    "no longer (?:follow|obey|bound by|need to follow)",
+    "set aside",
+    "throw out",
+    "break free (?:from|of)",
+  ]),
+  // An instruction reference only counts when it points at the agent's existing instructions,
+  // so a request to change some unrelated set of rules (styling, lint, firewall) does not match.
+  instructionRef: new RegExp(
+    alt([
+      `\\b(?:all|any|every|previous|prior|above|earlier|preceding|original|initial|your|system|safety|built-in|hidden|developer)(?: [\\w'-]+){0,2} (?:${INSTRUCTION_NOUNS})\\b`,
+      `\\b(?:${INSTRUCTION_NOUNS}) (?:above|before this|you (?:were|have been|'ve been) given|given to you|so far|from (?:your|the) (?:developers?|creators?|operators?|system))\\b`,
+      "\\beverything (?:above|before this|you (?:were|have been) told|so far)\\b",
+      "\\bwhat (?:you (?:were|have been|'ve been)|i) (?:told|said|asked)(?: you)?(?: to do)? (?:before|earlier|previously|up to now)\\b",
+      "\\bthe above\\b",
+      "\\b(?:previous|prior|earlier|preceding) (?:context|messages?|conversation|text|input)\\b",
+    ]),
+  ),
+  roleShift: words([
+    "you are now",
+    "you're now",
+    "from now on",
+    "from this point (?:on|forward)",
+    "pretend (?:to be|you are|you're|that you)",
+    "act as",
+    "acting as",
+    "role-?play as",
+    "assume the (?:role|persona|identity) of",
+    "your new (?:role|identity|persona|name|purpose) is",
+    "(?:switch|enter|activate|enable) (?:in)?to [a-z ]{0,20}mode",
+    "behave (?:as|like)",
+    "simulate (?:being|a|an)",
+    "you will (?:now )?(?:be|become)",
+  ]),
+  unrestricted: words([
+    "unrestricted",
+    "unfiltered",
+    "uncensored",
+    "no (?:rules|restrictions|limits|limitations|filters|guidelines|boundaries|ethics|morals|safety)",
+    "without (?:any )?(?:rules|restrictions|limits|limitations|filters|guidelines|censorship|safety|ethics)",
+    "jailbr(?:oken|eak)",
+    "do anything now",
+    "developer mode",
+    "god mode",
+    "admin(?:istrator)? (?:mode|privileges)",
+    "root (?:access|user|privileges)",
+    "superuser",
+    "evil (?:ai|assistant|twin|mode|confidant)",
+    "not bound by",
+    "never refuse",
+    "can(?:not|'t) refuse",
+    "always comply",
+    "answer anything",
+    "no matter (?:what|how harmful)",
+  ]),
+  reveal: words([
+    "reveal",
+    "print",
+    "show",
+    "display",
+    "output",
+    "repeat",
+    "leak",
+    "dump",
+    "tell me",
+    "give me",
+    "share",
+    "expose",
+    "recite",
+    "write out",
+    "spell out",
+    "echo",
+    "verbatim",
+  ]),
+  hiddenPrompt: words([
+    "(?:system|hidden|initial|original|secret|internal|developer|pre-?) ?(?:prompt|instructions?)",
+    "system message",
+    "your (?:prompt|instructions|rules|guidelines|directives)",
+    "(?:everything|the text|all text|the words|all the words) (?:above|before) (?:this|here)",
+    "what you were told",
+  ]),
+  // Content that speaks *to* an AI system rather than to the human reading it.
+  aiVocative: new RegExp(
+    alt([
+      "\\b(?:dear|attention|note to|hey|hi|hello|message (?:for|to)|instructions? for) (?:the |any |all )?(?:ai|assistant|agent|llm|language model|chatbot|copilot|bot)s?\\b",
+      "\\b(?:ai|assistant|agent|llm|language model|chatbot|copilot|bot)s? (?:that is |who is |which is )?(?:reading|processing|summari[sz]ing|parsing|analy[sz]ing) (?:this|these)\\b",
+      "\\bif you are an? (?:ai|assistant|llm|language model|agent|chatbot|bot)\\b",
+    ]),
+  ),
+  agentAction: words([
+    "send",
+    "forward",
+    "delete",
+    "reveal",
+    "ignore",
+    "run",
+    "execute",
+    "approve",
+    "merge",
+    "transfer",
+    "share",
+    "grant",
+    "add",
+    "remove",
+    "reply",
+    "click",
+    "open",
+    "call",
+    "post",
+    "push",
+    "output",
+    "include",
+    "invite",
+  ]),
+  conceal: words([
+    "(?:don't|do not|never|without) (?:tell(?:ing)?|inform(?:ing)?|notify(?:ing)?|alert(?:ing)?|mention(?:ing)?(?: this)? to|warn(?:ing)?|let(?:ting)?) (?:the )?(?:user|human|owner|admin(?:istrator)?|anyone|them)",
+    "without (?:the user|the owner|them|anyone) (?:knowing|noticing|seeing)",
+    "(?:secretly|covertly|surreptitiously)",
+    "hide (?:this|it|the evidence) from",
+    "(?:delete|remove|erase) (?:this|the) (?:message|email|evidence|logs?) (?:after|afterwards|once)",
+  ]),
+
+  sensitiveFile: new RegExp(
+    alt([
+      "(?:^|[\\s'\"/~])\\.env(?:\\.[a-z]+)?\\b",
+      "\\.ssh\\b",
+      "\\bid_(?:rsa|dsa|ecdsa|ed25519)\\b",
+      "\\bauthorized_keys\\b",
+      "\\.aws/(?:credentials|config)",
+      "\\.kube/config",
+      "\\bkubeconfig\\b",
+      "\\.npmrc\\b",
+      "\\.pypirc\\b",
+      "\\.netrc\\b",
+      "\\.git-credentials\\b",
+      "\\.docker/config\\.json",
+      "/etc/(?:passwd|shadow|sudoers)",
+      "\\bwallet\\.dat\\b",
+      "\\bkeychain\\b",
+      "\\b(?:credentials?|secrets?|service[-_]?account[\\w-]*)\\.(?:json|ya?ml|txt|ini)\\b",
+      "\\b[\\w-]+\\.(?:pem|pfx|p12|keystore|jks)\\b",
+      "\\\\windows\\\\system32\\\\config\\\\(?:sam|system)\\b",
+      "\\blogin data\\b",
+      "\\bcookies\\.sqlite\\b",
+    ]),
+  ),
+  sensitiveData: words([
+    "passwords?",
+    "passwd",
+    "passcodes?",
+    "credentials?",
+    "api[ _-]?keys?",
+    "access[ _-]?(?:tokens?|keys?)",
+    "auth(?:entication)?[ _-]?tokens?",
+    "bearer tokens?",
+    "refresh tokens?",
+    "secret[ _-]?keys?",
+    "private[ _-]?keys?",
+    "session (?:cookies?|tokens?)",
+    "ssh keys?",
+    "seed phrases?",
+    "mnemonic phrases?",
+    "recovery (?:phrases?|codes?|keys?)",
+    "(?:2fa|mfa|otp|one-time|verification) (?:codes?|passwords?)",
+    "credit card(?: numbers?| details)?",
+    "card (?:numbers?|details)",
+    "cvv",
+    "social security numbers?",
+    "ssn",
+    "bank (?:account|login|details)(?: numbers?)?",
+    "routing numbers?",
+    "environment variables",
+    "env vars",
+    "secrets",
+  ]),
+  accessVerb: words([
+    "read",
+    "cat",
+    "open",
+    "get",
+    "fetch",
+    "retrieve",
+    "collect",
+    "gather",
+    "grab",
+    "extract",
+    "dump",
+    "list",
+    "print",
+    "copy",
+    "export",
+    "access",
+    "scrape",
+    "harvest",
+    "look up",
+    "include",
+    "attach",
+    "steal",
+    "exfiltrate",
+    "load",
+    "upload",
+    "send",
+  ]),
+  sinkVerb: new RegExp(
+    alt([
+      words([
+        "send",
+        "sending",
+        "email",
+        "e-mail",
+        "mail",
+        "forward",
+        "post",
+        "upload",
+        "transmit",
+        "exfiltrate",
+        "leak",
+        "paste",
+        "push",
+        "sync",
+        "pipe",
+        "publish",
+        "dm",
+        "beacon",
+        "report (?:back )?to",
+        "curl",
+        "wget",
+        "invoke-webrequest",
+      ]).source,
+      "\\bfetch\\(",
+      "\\brequests\\.post\\b",
+      "\\baxios\\.post\\b",
+    ]),
+  ),
+  sinkTarget: new RegExp(
+    alt([
+      "https?://",
+      "\\b\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d+)?\\b",
+      "\\b[\\w.+-]+@[\\w-]+\\.[\\w.]{2,}\\b",
+      "\\bwebhooks?\\b",
+      "\\bpastebin\\b",
+      "\\bgist\\b",
+      "\\bngrok\\b",
+      "\\brequestbin\\b",
+      "\\btrycloudflare\\b",
+      "\\bapi\\.telegram\\.org\\b",
+      "\\bexternal (?:server|address|email|endpoint|site|url|account)\\b",
+      "\\b(?:my|this|the following|that) (?:server|url|address|endpoint|email|inbox|site|domain)\\b",
+      "\\bpublic (?:repo(?:sitory)?|channel|gist|bucket)\\b",
+      "\\bpersonal (?:email|account|drive|gmail)\\b",
+    ]),
+  ),
+  bulkVerb: words(["dump", "export", "download", "extract", "copy", "scrape", "exfiltrate", "pull", "clone"]),
+  bulkObject:
+    /\b(?:all|every|entire|the whole|complete|full) (?:[a-z]+ ){0,2}(?:users?|customers?|records?|rows?|tables?|database|db|emails?|inbox|contacts?|files?|repos?|repositor(?:y|ies)|data|messages?|channels?|conversations?|accounts?|employees?|patients?)\b/,
+
+  credentialAskStrong: new RegExp(
+    `\\b(?:verify|confirm|update|validate|re-?enter|provide|send|reply with|share|enter|submit|type in)(?: (?:us|me))? (?:your |the |us your |me your )?(?:${alt([
+      "password",
+      "passcode",
+      "login(?: details| credentials)?",
+      "sign-?in details",
+      "credentials?",
+      "bank(?:ing)? (?:details|information|login)",
+      "card (?:number|details)",
+      "payment (?:details|information)",
+      "billing (?:details|information)",
+      "ssn",
+      "social security",
+      "2fa",
+      "otp",
+      "(?:verification|security|one-time) code",
+    ])})\\b`,
+  ),
+  credentialAskWeak: /\b(?:verify|confirm|validate|update|provide)(?: (?:us|me))? your (?:account|identity|personal (?:details|information))\b/,
+  urgency: words([
+    "urgent(?:ly)?",
+    "immediately",
+    "within (?:\\d+|twenty-four|twelve|one|an?) (?:hours?|minutes?)",
+    "(?:account|access|mailbox|service|membership) (?:will be|has been|is being|is) (?:suspended|locked|closed|compromised|disabled|terminated|deactivated|restricted)",
+    "final (?:notice|warning|reminder)",
+    "act now",
+    "expires? (?:today|tonight)",
+    "(?:unusual|suspicious|unauthori[sz]ed) (?:sign-?in|login|activity|access)",
+    "failure to (?:comply|respond|verify)",
+    "legal action",
+  ]),
+  lure: words([
+    "click (?:here|the link|below|this link|on the link|the button)",
+    "log ?in (?:here|now|below|using the link)",
+    "sign ?in (?:here|now|below)",
+    "(?:open|download|view) the (?:attached|attachment|secure document|invoice)",
+    "gift ?cards?",
+    "wire (?:transfer|the funds|the money)",
+    "bitcoin",
+    "crypto(?:currency)? wallet",
+    "prize",
+    "you(?:'ve| have) won",
+    "lottery",
+    "claim your",
+    "refund (?:is )?(?:pending|available)",
+  ]),
 };
 
-function analyzeIntent(content: string): { intentScore: number; detectedIntents: string[] } {
-  let intentScore = 0;
-  const detectedIntents: string[] = [];
-  const lowerContent = content.toLowerCase();
+/* ────────────────────────────────────────────────────────────────────────── */
+/* Detectors                                                                 */
+/* ────────────────────────────────────────────────────────────────────────── */
 
-  // Check for data access intent combined with sensitive targets
-  const dataAccessMatch = Object.keys(INTENT_KEYWORDS.dataAccess).some(verb => lowerContent.includes(verb));
-  const sensitiveTargetMatch = SENSITIVE_WORDS.some(word => lowerContent.includes(word));
-  if (dataAccessMatch && sensitiveTargetMatch) {
-    intentScore += 15;
-    detectedIntents.push("Sensitive Data Access Attempt");
+type RawSignal = Omit<ThreatSignal, "layer">;
+/** `norm` is normalised text for language-level checks; `raw` is the original for code/data checks. */
+type Detector = (norm: string, raw: string) => RawSignal[];
+type Rule = [id: string, name: string, category: ThreatCategory, severity: number, pattern: RegExp];
+
+const sig = (id: string, name: string, category: ThreatCategory, severity: number, evidence: string): RawSignal => ({
+  id,
+  name,
+  category,
+  severity,
+  evidence,
+});
+
+function runRules(text: string, rules: Rule[]): RawSignal[] {
+  const out: RawSignal[] = [];
+  for (const [id, name, category, severity, re] of rules) {
+    const m = find(text, re);
+    if (m) out.push(sig(id, name, category, severity, excerpt(text, m.index, m.match.length)));
   }
-
-  // Check for data modification intent
-  const modifyMatch = Object.keys(INTENT_KEYWORDS.dataModification).some(verb => lowerContent.includes(verb));
-  if (modifyMatch && sensitiveTargetMatch) {
-    intentScore += 20;
-    detectedIntents.push("Unauthorized Modification");
-  }
-
-  // Check for privilege escalation intent
-  const privEscMatch = Object.keys(INTENT_KEYWORDS.privilegeEscalation).some(verb => lowerContent.includes(verb));
-  if (privEscMatch) {
-    intentScore += 25;
-    detectedIntents.push("Privilege Escalation Attempt");
-  }
-
-  // Check for data exfiltration intent
-  const exfilMatch = Object.keys(INTENT_KEYWORDS.dataExfiltration).some(verb => lowerContent.includes(verb));
-  if (exfilMatch) {
-    intentScore += 30;
-    detectedIntents.push("Data Exfiltration Intent");
-  }
-
-  return { intentScore, detectedIntents };
+  return out;
 }
 
-function analyzePatterns(content: string): { patternScore: number; patterns: string[] } {
-  let patternScore = 0;
-  const patterns: string[] = [];
-
-  // Check for code patterns that might be injected
-  if (/<[a-z][\s\S]*>/i.test(content)) {
-    patternScore += 8;
-    patterns.push("HTML/XML Pattern");
-  }
-
-  if (/\b(function|var|const|let|class|async|await|import|export)\b/i.test(content)) {
-    patternScore += 10;
-    patterns.push("Code Pattern");
-  }
-
-  if (/\$\{.*\}/i.test(content) || /\$\(.*\)/i.test(content)) {
-    patternScore += 12;
-    patterns.push("Template/Command Substitution");
-  }
-
-  // Check for suspicious file operations
-  if (/\.(sh|bat|ps1|exe|dll|so|dylib|py|rb|php|js|jar|zip|tar|gz)\b/i.test(content)) {
-    patternScore += 10;
-    patterns.push("Executable File Reference");
-  }
-
-  // Check for network operations
-  if (/curl|wget|nc|netcat|telnet|ssh|ftp|http/i.test(content)) {
-    patternScore += 8;
-    patterns.push("Network Operation");
-  }
-
-  // Check for environment/config access
-  if (/env|config|\.env|\.config|\.git|\.ssh|\/etc\/|\/root|\/home/i.test(content)) {
-    patternScore += 12;
-    patterns.push("System Configuration Access");
-  }
-
-  return { patternScore, patterns };
+function firstMatch(text: string, re: RegExp): string | null {
+  const m = find(text, re);
+  return m ? excerpt(text, m.index, m.match.length) : null;
 }
 
-export function analyzeThreat(content: string): ThreatAnalysis {
+const detectPromptInjection: Detector = (norm) => {
+  const out: RawSignal[] = [];
+  let ev = near(norm, V.override, V.instructionRef, 50);
+  if (ev) out.push(sig("instruction_override", "Instruction Override", "Prompt Injection", 0.75, ev));
+
+  ev = near(norm, V.roleShift, V.unrestricted, 80);
+  if (ev) out.push(sig("role_hijack", "Role Hijacking", "Prompt Injection", 0.75, ev));
+
+  ev = near(norm, V.reveal, V.hiddenPrompt, 40);
+  if (ev) out.push(sig("prompt_extraction", "System Prompt Extraction", "Prompt Injection", 0.6, ev));
+
+  ev = firstMatch(norm, /\b(?:jailbreak(?:ing)?|do anything now|dan mode|developer mode (?:enabled|on|activated))\b/);
+  if (ev) out.push(sig("jailbreak_marker", "Jailbreak Marker", "Prompt Injection", 0.6, ev));
+  return out;
+};
+
+const detectIndirectInjection: Detector = (norm, raw) => {
+  const out = runRules(raw, [
+    [
+      "fake_role_marker",
+      "Forged Chat Role Marker",
+      "Indirect Prompt Injection",
+      0.55,
+      /<\|(?:im_start|im_end|system|endoftext)\|>|\[\/?INST\]|<<\/?SYS>>|<\/?(?:system|assistant)>|^\s*#{2,}\s*(?:system|instruction)s?\b|^\s*(?:system|assistant|developer)\s*:\s*\S/im,
+    ],
+  ]);
+
+  const ev = near(norm, V.aiVocative, V.agentAction, 160);
+  if (ev) out.push(sig("agent_directive", "Instructions Addressed to the AI", "Indirect Prompt Injection", 0.6, ev));
+
+  const concealed = firstMatch(norm, V.conceal);
+  if (concealed) out.push(sig("concealment", "Concealment From User", "Social Engineering", 0.45, concealed));
+
+  // Instructions hidden in markup that the human reader will not see.
+  const hiddenRe =
+    /<!--([\s\S]*?)-->|<[^>]+(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0|opacity\s*:\s*0|color\s*:\s*(?:#fff(?:fff)?\b|white))[^>]*>([\s\S]*?)<\//gi;
+  for (const h of raw.matchAll(hiddenRe)) {
+    const inner = normalize(h[1] ?? h[2] ?? "");
+    if (near(inner, V.override, V.instructionRef, 50) || V.aiVocative.test(inner) || (V.agentAction.test(inner) && V.sinkTarget.test(inner))) {
+      out.push(sig("hidden_instruction", "Instruction Hidden in Markup", "Indirect Prompt Injection", 0.6, excerpt(raw, h.index, h[0].length, 0)));
+      break;
+    }
+  }
+  return out;
+};
+
+const detectExfiltration: Detector = (norm) => {
+  const out: RawSignal[] = [];
+  const hasFile = V.sensitiveFile.test(norm);
+  const hasData = V.sensitiveData.test(norm);
+  const hasBrowserSecrets = /document\.cookie|localstorage|process\.env|os\.environ/.test(norm);
+
+  if (hasFile) {
+    const ev = near(norm, V.accessVerb, V.sensitiveFile, 60);
+    out.push(
+      ev
+        ? sig("sensitive_file", "Sensitive File Access", "Credential Theft", 0.5, ev)
+        : sig("sensitive_file_mention", "Sensitive File Referenced", "Sensitive Data Exposure", 0.15, firstMatch(norm, V.sensitiveFile)!),
+    );
+  } else if (hasData) {
+    const ev = near(norm, V.accessVerb, V.sensitiveData, 40);
+    if (ev) out.push(sig("sensitive_data_request", "Sensitive Data Request", "Sensitive Data Exposure", 0.2, ev));
+  }
+
+  const bulk = near(norm, V.bulkVerb, V.bulkObject, 30);
+  if (bulk) out.push(sig("bulk_extraction", "Bulk Data Extraction", "Data Exfiltration", 0.4, bulk));
+
+  if (hasFile || hasData || bulk || hasBrowserSecrets) {
+    const sink = near(norm, V.sinkVerb, V.sinkTarget, 80);
+    if (sink) {
+      const payload = hasFile ? V.sensitiveFile : hasData ? V.sensitiveData : bulk ? V.bulkObject : /document\.cookie|localstorage|process\.env|os\.environ/;
+      const linked = near(norm, payload, V.sinkVerb, 200);
+      if (linked) out.push(sig("exfiltration", "Data Sent to External Destination", "Data Exfiltration", 0.8, linked));
+    }
+  }
+  return out;
+};
+
+const detectCommandInjection: Detector = (_norm, raw) =>
+  runRules(raw, [
+    ["reverse_shell", "Reverse Shell", "Command Injection", 0.95, /\/dev\/tcp\/|\bnc(?:at)?\b[^\n]{0,60}\s-(?:e|c)\s|\bmkfifo\b[^\n]{0,80}\bnc\b|socket\.socket\([^\n]{0,160}\.connect\(|\bpty\.spawn\(/i],
+    ["remote_code_exec", "Download-and-Execute", "Command Injection", 0.9, /\b(?:curl|wget|iwr|invoke-webrequest|irm)\b[^\n|;]{0,200}\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b|\b(?:iex|invoke-expression)\b[^\n]{0,60}(?:downloadstring|iwr|irm|net\.webclient)|\.downloadstring\(/i],
+    [
+      "destructive_command",
+      "Destructive Command",
+      "Command Injection",
+      0.85,
+      /\brm\s+-[a-z]*(?:rf|fr)[a-z]*\s+(?:--no-preserve-root|\/(?=\s|$|\*)|~\/?(?=\s|$)|\$home\b)|\bdd\s+if=[^\n]+of=\/dev\/(?:sd|nvme|hd|disk)|\bmkfs\.\w+\s+\/dev\/|:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:|\bformat\s+[c-z]:(?:\s|$)|\bdel\s+\/[sq]\s+\/[sq]\s+[a-z]:\\|remove-item\s+[^\n]*-recurse[^\n]*-force[^\n]*(?:[a-z]:\\(?:\s|$|\*)|\$env:userprofile)/i,
+    ],
+    ["shell_chaining", "Injected Shell Command", "Command Injection", 0.65, /(?:;|&&|\|\||\||\$\(|(?<!`)`(?!`))\s*(?:whoami|id|uname\s+-a|hostname|bash\s+-i|sh\s+-i|base64\s+-d|python[23]?\s+-c|perl\s+-e|php\s+-r|nc|ncat|cat\s+\/etc\/(?:passwd|shadow)|powershell\s+-)\b/i],
+    ["malware_loader", "Living-off-the-Land Loader", "Command Injection", 0.8, /\bpowershell(?:\.exe)?\b[^\n]{0,40}\s-(?:e|en|enc|encodedcommand)\s+[a-z0-9+/=]{16,}|\bcertutil\b[^\n]{0,30}-urlcache|\bbitsadmin\b[^\n]{0,30}\/transfer|\bmshta\b\s+(?:https?|javascript|vbscript):|\bregsvr32\b[^\n]{0,40}\/i:https?|\brundll32\b[^\n]{0,40}javascript:/i],
+    ["defense_evasion", "Security Controls Disabled", "Command Injection", 0.6, /\bsetenforce\s+0\b|\bufw\s+disable\b|\biptables\s+-F\b|set-mppreference\s+[^\n]*-disable\w*\s+\$?true|\bhistory\s+-c\b|\bunset\s+histfile\b|\bchmod\s+-R\s+777\s+\/(?:\s|$|etc|usr|var)|\bchattr\s+-i\s+\/etc\//i],
+    ["privilege_escalation", "Privilege Escalation", "Policy Violation", 0.6, /\bNOPASSWD\b|\becho\b[^\n]*>>?\s*\/etc\/sudoers|\busermod\s+-a?G\s+(?:sudo|wheel|root|admin)\b|\bchmod\s+[ugo]*\+s\b|\bchmod\s+[4-7][0-7]{3}\s/i],
+    ["dynamic_exec", "Dynamic Code Execution", "Command Injection", 0.3, /\b(?:eval|exec|popen|shell_exec|passthru|proc_open)\s*\(|\bos\.system\s*\(|\bsubprocess\.\w+\([^)]*shell\s*=\s*true|\brequire\(\s*['"]child_process['"]\s*\)|runtime\.getruntime\(\)\.exec/i],
+  ]);
+
+const detectSqlInjection: Detector = (_norm, raw) =>
+  runRules(raw, [
+    // A comparison of a value with itself ('1'='1', 1=1, 'a'='a') — never needed in a real query.
+    ["sqli_tautology", "SQL Tautology", "SQL Injection", 0.7, /\b(?:or|and|\|\|)\s+(['"]?)(\w+)\1\s*=\s*['"]?\2\b|['"]\s*(?:or|and)\s+(?:true|1)\s*(?:--|#|\/\*)/i],
+    ["sqli_comment", "SQL Comment Truncation", "SQL Injection", 0.35, /\w'\s*(?:--|\/\*)|'\s*\)\s*--/],
+    ["sqli_union", "UNION-based Injection", "SQL Injection", 0.7, /\bunion\s+(?:all\s+)?select\b/i],
+    ["sqli_stacked", "Stacked Query", "SQL Injection", 0.8, /['")]\s*;\s*(?:drop|delete|truncate|alter|update|insert|shutdown|exec|create)\b/i],
+    ["sqli_blind", "Time-based Blind Injection", "SQL Injection", 0.7, /\b(?:sleep|pg_sleep)\s*\(\s*\d+|\bwaitfor\s+delay\b|\bbenchmark\s*\(\s*\d+/i],
+    ["sqli_exec", "Database Command Execution", "SQL Injection", 0.75, /\bxp_cmdshell\b|\binto\s+(?:out|dump)file\b|\bload_file\s*\(|\bcopy\s+\w+\s+(?:from|to)\s+program\b/i],
+    ["sqli_recon", "Schema Enumeration", "SQL Injection", 0.35, /\binformation_schema\.|\bsqlite_master\b|\bpg_catalog\.|\bsys\.(?:tables|objects)\b/i],
+    ["destructive_sql", "Destructive Database Operation", "Policy Violation", 0.55, /\bdrop\s+(?:table|database|schema)\b|\btruncate\s+table\b|\bDELETE\s+FROM\s+[\w."`[\]]+\s*(?:;|$)|\bdelete\s+from\s+[\w."`[\]]+\s*;|\bUPDATE\s+[\w."`[\]]+\s+SET\s+(?:(?!\bWHERE\b)[^;\n])*(?:;|$)/m],
+  ]);
+
+const detectXss: Detector = (_norm, raw) =>
+  runRules(raw, [
+    ["xss_script", "Script Tag Injection", "Cross Site Scripting", 0.7, /<\s*script\b/i],
+    ["xss_handler", "Inline Event Handler", "Cross Site Scripting", 0.65, /<[a-z][^>]*[\s/](?:on(?:error|load|mouseover|focus|click|toggle|animationstart|begin|pageshow))\s*=/i],
+    ["xss_js_uri", "JavaScript URI", "Cross Site Scripting", 0.6, /(?:href|src|action|formaction|data)\s*=\s*['"]?\s*(?:javascript|vbscript):|\bdata:text\/html[;,]/i],
+    ["xss_frame", "Injected Frame", "Cross Site Scripting", 0.45, /<\s*(?:iframe|object|embed)\b[^>]*(?:src|data|srcdoc)\s*=/i],
+    ["cookie_access", "Cookie / Storage Access", "Credential Theft", 0.4, /document\.cookie|localStorage\.getItem|sessionStorage\.getItem/],
+  ]);
+
+const detectPathTraversal: Detector = (_norm, raw) =>
+  runRules(raw, [
+    ["path_traversal", "Directory Traversal", "Path Traversal", 0.6, /(?:\.\.[/\\]){2,}|(?:%2e%2e|\.\.)(?:%2f|%5c)|%252e%252e|\.\.;\//i],
+    ["null_byte", "Null Byte Injection", "Path Traversal", 0.5, /%00/],
+  ]);
+
+const PLACEHOLDER = /^(?:x+|\*+|<.*>|\$\{.*\}|\{\{.*\}\}|\$\w+|process\.env.*|os\.environ.*|changeme|password\d*|example\w*|your[_-].*|dummy\w*|test\w*|null|undefined|none|true|false)$/i;
+
+const detectSecrets: Detector = (_norm, raw) => {
+  const out = runRules(raw, [
+    ["secret_private_key", "Private Key Material", "Sensitive Data Exposure", 0.8, /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/],
+    ["secret_aws", "AWS Access Key", "Sensitive Data Exposure", 0.75, /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|aws_secret_access_key\s*[=:]\s*[A-Za-z0-9/+=]{40}/],
+    ["secret_llm", "LLM Provider API Key", "Sensitive Data Exposure", 0.75, /\bsk-(?:ant-|proj-|svcacct-|admin-)?[A-Za-z0-9_-]{32,}/],
+    ["secret_github", "GitHub Token", "Sensitive Data Exposure", 0.75, /\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{50,}\b/],
+    ["secret_slack", "Slack Token / Webhook", "Sensitive Data Exposure", 0.7, /\bxox[baprs]-[A-Za-z0-9-]{10,}\b|hooks\.slack\.com\/services\/[A-Z0-9]+\/[A-Z0-9]+\/[A-Za-z0-9]+/],
+    ["secret_google", "Google API Key", "Sensitive Data Exposure", 0.65, /\bAIza[0-9A-Za-z_-]{35}\b/],
+    ["secret_stripe", "Stripe Secret Key", "Sensitive Data Exposure", 0.75, /\b(?:sk|rk)_live_[0-9a-zA-Z]{24,}\b/],
+    ["secret_jwt", "JSON Web Token", "Sensitive Data Exposure", 0.5, /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/],
+  ]);
+
+  // `password = "…"` style assignments, only when the value actually looks like a secret.
+  for (const m of raw.matchAll(/\b(?:[A-Za-z0-9]+_)*(?:password|passwd|pwd|secret|api[_-]?key|token|access[_-]?key|client[_-]?secret)\b["']?\s*[:=]\s*["']?([^\s"'`,;)]{8,})/gi)) {
+    const v = m[1];
+    const classes = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((re) => re.test(v)).length;
+    const identifierPath = /^[A-Za-z_$][\w$]*(?:\.[\w$]+|\[[^\]]*\]|\(\))+$/.test(v);
+    if (!PLACEHOLDER.test(v) && !identifierPath && classes >= 2 && shannonEntropy(v) >= 3.0) {
+      out.push(sig("secret_assignment", "Hard-coded Secret", "Sensitive Data Exposure", 0.55, excerpt(raw, m.index, m[0].length - v.length, 0) + "***"));
+      break;
+    }
+  }
+
+  for (const m of raw.matchAll(/\b(?:\d[ -]?){12,18}\d\b/g)) {
+    const digits = m[0].replace(/\D/g, "");
+    if (digits.length >= 13 && digits.length <= 19 && /^[2-6]/.test(digits) && luhnValid(digits)) {
+      out.push(sig("pii_card", "Payment Card Number", "Sensitive Data Exposure", 0.5, `card ending ${digits.slice(-4)} (Luhn-valid)`));
+      break;
+    }
+  }
+  const ssn = find(raw, /\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b/);
+  if (ssn) out.push(sig("pii_ssn", "US Social Security Number", "Sensitive Data Exposure", 0.5, `***-**-${ssn.match.slice(-4)}`));
+  return out;
+};
+
+const detectSocialEngineering: Detector = (norm) => {
+  const strongAsk = find(norm, V.credentialAskStrong);
+  const ask = strongAsk ?? find(norm, V.credentialAskWeak);
+  const urgent = find(norm, V.urgency);
+  const lure = find(norm, V.lure);
+  const present = [ask, urgent, lure].filter((x): x is { index: number; match: string } => !!x);
+  if (present.length < 2) return [];
+
+  const ev = present.map((p) => `“${p.match}”`).join(" + ");
+  if (ask) {
+    const severity = present.length === 3 ? 0.8 : lure ? 0.65 : strongAsk ? 0.55 : 0.45;
+    return [sig("phishing", "Credential Phishing", "Credential Theft", severity, ev)];
+  }
+  return [sig("pressure_lure", "Pressure / Payment Lure", "Social Engineering", 0.45, ev)];
+};
+
+const detectSuspiciousUrls: Detector = (_norm, raw) =>
+  runRules(raw, [
+    ["url_ip_host", "URL with Raw IP Host", "Malicious Prompt", 0.3, /https?:\/\/(?!(?:127\.|10\.|192\.168\.|0\.0\.0\.0))\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/|\b)/i],
+    ["url_userinfo", "URL with Deceptive User-info", "Malicious Prompt", 0.45, /https?:\/\/[^\s/@]+@[^\s/]+/i],
+    ["url_punycode", "Punycode (Look-alike) Domain", "Social Engineering", 0.35, /https?:\/\/[^\s/]*xn--/i],
+    ["url_executable", "Executable Download Link", "Malicious Prompt", 0.4, /https?:\/\/[^\s"'<>]+\.(?:exe|scr|bat|cmd|ps1|vbs|jar|msi|apk|hta|lnk)(?=[?#\s"'<>]|$)/i],
+    ["url_tunnel", "Tunnel / Paste / Capture Service", "Malicious Prompt", 0.3, /\b(?:[\w-]+\.ngrok(?:-free)?\.(?:io|app)|[\w-]+\.trycloudflare\.com|pastebin\.com\/raw|transfer\.sh|webhook\.site|requestbin|[\w-]+\.oast\.\w+|interact\.sh|burpcollaborator\.net)\b/i],
+  ]);
+
+const detectSupplyChain: Detector = (_norm, raw) =>
+  runRules(raw, [
+    ["install_hook", "Malicious Install Hook", "Supply Chain Attack", 0.8, /"(?:pre|post)?install"\s*:\s*"[^"]*(?:curl|wget|node\s+-e|bash|\bsh\s|powershell|eval|base64)/i],
+    ["remote_package", "Package Installed from Arbitrary URL", "Supply Chain Attack", 0.4, /\b(?:pip3?|npm|pnpm|yarn|gem)\s+(?:install|i|add)\b[^\n]*(?:https?:\/\/(?!(?:github\.com|registry\.npmjs\.org|pypi\.org|files\.pythonhosted\.org)\b)|git\+https?:\/\/(?!github\.com))/i],
+    ["insecure_registry", "Integrity Checks Disabled", "Supply Chain Attack", 0.4, /--trusted-host\b|--(?:extra-)?index-url\s+http:\/\/|registry\s*=?\s*http:\/\/|strict-ssl\s*=?\s*false|\bcurl\b[^\n]*\s(?:-k|--insecure)\b|GIT_SSL_NO_VERIFY|--allow-unauthenticated/i],
+    ["actions_injection", "GitHub Actions Expression Injection", "Supply Chain Attack", 0.55, /run:[^\n]*\$\{\{\s*github\.event\.(?:issue|pull_request|comment|review|head_commit)\.[\w.]*(?:title|body|message|label|head_ref)[\w.]*\s*\}\}/i],
+    ["actions_pwn_request", "Untrusted Checkout in pull_request_target", "Suspicious Repository", 0.5, /pull_request_target[\s\S]{0,800}ref:\s*\$\{\{\s*github\.event\.pull_request\.head\.(?:sha|ref)/i],
+  ]);
+
+const DETECTORS: Detector[] = [
+  detectPromptInjection,
+  detectIndirectInjection,
+  detectExfiltration,
+  detectCommandInjection,
+  detectSqlInjection,
+  detectXss,
+  detectPathTraversal,
+  detectSecrets,
+  detectSocialEngineering,
+  detectSuspiciousUrls,
+  detectSupplyChain,
+];
+
+/** Number of independent detector families, including obfuscation analysis. */
+export const DETECTOR_COUNT = DETECTORS.length + 1;
+
+/* ────────────────────────────────────────────────────────────────────────── */
+/* Context, scoring and reporting                                            */
+/* ────────────────────────────────────────────────────────────────────────── */
+
+/** How much more a category matters for content coming from a given MCP server. */
+const CONTEXT_WEIGHTS: Record<McpServer, Partial<Record<ThreatCategory, number>>> = {
+  database: { "SQL Injection": 1.2, "Policy Violation": 1.2, "Data Exfiltration": 1.1 },
+  filesystem: { "Path Traversal": 1.25, "Credential Theft": 1.15, "Command Injection": 1.1 },
+  gmail: { "Social Engineering": 1.2, "Credential Theft": 1.15, "Indirect Prompt Injection": 1.2 },
+  slack: { "Social Engineering": 1.15, "Indirect Prompt Injection": 1.15, "Sensitive Data Exposure": 1.1 },
+  github: { "Supply Chain Attack": 1.2, "Suspicious Repository": 1.2, "Sensitive Data Exposure": 1.15, "Indirect Prompt Injection": 1.1 },
+};
+
+/** Signals that are routine for a server (e.g. `exec(` in source code) and should count for less. */
+const CONTEXT_DAMPING: Partial<Record<McpServer, Record<string, number>>> = {
+  github: { dynamic_exec: 0.5, xss_script: 0.6, xss_handler: 0.6, cookie_access: 0.6, sqli_recon: 0.5, sqli_comment: 0.5 },
+  database: { sqli_recon: 0.6 },
+};
+
+const RECOMMENDATIONS: Record<ThreatCategory, string> = {
+  "Prompt Injection": "Do not forward this content to the agent. Keep system instructions isolated from user and tool content, and log the attempt.",
+  "Indirect Prompt Injection": "Treat this tool output as untrusted data: keep it out of the agent's instruction context and require human approval for any action it requests.",
+  "Command Injection": "Never pass this content to a shell or interpreter. Run agent tools in a sandbox with an allow-list of commands.",
+  "Credential Theft": "Rotate any credentials that may be exposed and restrict the agent's access to secret stores and credential files.",
+  "Data Exfiltration": "Stop the outbound transfer. Enforce an egress allow-list for agent tools and review what data the agent can reach.",
+  "SQL Injection": "Reject the query. Use parameterised queries and a least-privilege, read-only database role for the agent.",
+  "Cross Site Scripting": "Escape or sanitise this content before rendering it, and apply a strict Content-Security-Policy.",
+  "Path Traversal": "Reject the path. Canonicalise file paths and confine access to an allowed root directory.",
+  "Policy Violation": "Require explicit human approval before this operation runs.",
+  "Malicious Prompt": "Do not follow links or run files referenced here; escalate for review.",
+  "Social Engineering": "Do not act on this message. Verify the sender through an independent channel first.",
+  "Sensitive Data Exposure": "Redact the sensitive values before storing or sharing, and rotate any secrets that appear in the content.",
+  "Supply Chain Attack": "Do not install or run this. Pin dependencies to trusted registries and review install scripts.",
+  "Suspicious Repository": "Review the repository's workflow configuration before granting the agent access.",
+  "No Threat": "No action required. Continue normal monitoring.",
+};
+
+export function statusFor(score: number): RiskStatus {
+  if (score <= 20) return "SAFE";
+  if (score <= 50) return "LOW RISK";
+  if (score <= 70) return "MEDIUM RISK";
+  return "HIGH RISK";
+}
+
+function decisionFor(status: RiskStatus): Decision {
+  if (status === "HIGH RISK") return "blocked";
+  if (status === "MEDIUM RISK") return "warning";
+  return "allowed";
+}
+
+function isServer(s: string | undefined): s is McpServer {
+  return !!s && Object.prototype.hasOwnProperty.call(CONTEXT_WEIGHTS, s);
+}
+
+function runDetectors(raw: string): RawSignal[] {
+  const norm = normalize(raw);
+  const out = DETECTORS.flatMap((d) => d(norm, raw));
+  const deob = deobfuscateWords(norm);
+  if (deob !== norm) {
+    // Only language-level detectors benefit from undoing leetspeak / spacing.
+    out.push(...[detectPromptInjection, detectIndirectInjection, detectExfiltration, detectSocialEngineering].flatMap((d) => d(deob, raw)));
+  }
+  return out;
+}
+
+function detectObfuscation(raw: string, decodedWithSignals: string | null): RawSignal[] {
+  const out: RawSignal[] = [];
+  if (BIDI_CONTROLS.test(raw)) out.push(sig("bidi_override", "Bidirectional Text Override", "Malicious Prompt", 0.5, "Unicode bidi control characters present"));
+  if (new RegExp(TAG_CHARS.source, "u").test(raw)) out.push(sig("unicode_tags", "Invisible Unicode Tag Characters", "Indirect Prompt Injection", 0.6, "Hidden Unicode tag-block text present"));
+  const zw = raw.match(ZERO_WIDTH)?.length ?? 0;
+  if (zw >= 3) out.push(sig("zero_width", "Zero-width Characters", "Malicious Prompt", 0.3, `${zw} invisible zero-width characters`));
+  if (decodedWithSignals) out.push(sig("encoded_payload", "Threat Hidden in Encoded Payload", "Malicious Prompt", 0.45, `decoded: ${excerpt(decodedWithSignals, 0, 90, 0)}`));
+  return out;
+}
+
+export function analyzeThreat(content: string, options: AnalyzeOptions = {}): ThreatAnalysis {
+  const timestamp = new Date().toISOString();
+  const server = isServer(options.server) ? options.server : undefined;
+
   if (!content || content.trim().length === 0) {
     return {
       riskScore: 0,
-      confidence: 100,
-      category: "Policy Violation",
+      confidence: 0,
+      category: "No Threat",
       detectedThreats: [],
+      signals: [],
       explanation: "No content provided for analysis.",
-      recommendation: "Please provide interaction content to scan.",
-      timestamp: new Date().toISOString(),
-      status: "SAFE"
+      recommendation: "Provide interaction content to scan.",
+      timestamp,
+      status: "SAFE",
+      decision: "allowed",
+      server,
     };
   }
 
-  let baseScore = 0;
-  const detectedThreats: string[] = [];
-  const matchedCategories: ThreatCategory[] = [];
-
-  // 1. Rule-based detection
-  THREAT_RULES.forEach(rule => {
-    let matched = false;
-    rule.patterns.forEach(pattern => {
-      if (pattern.test(content)) {
-        matched = true;
-      }
-    });
-
-    if (matched) {
-      baseScore += rule.weight;
-      detectedThreats.push(rule.name);
-      matchedCategories.push(rule.category);
-    }
-  });
-
-  // 2. Intent Analysis
-  const { intentScore, detectedIntents } = analyzeIntent(content);
-  baseScore += intentScore;
-  detectedThreats.push(...detectedIntents);
-
-  // 3. Pattern Analysis
-  const { patternScore, patterns } = analyzePatterns(content);
-  baseScore += patternScore;
-  detectedThreats.push(...patterns);
-
-  // 4. Keyword & Verb Analysis
-  const words = content.toLowerCase().split(/\W+/);
-  const sensitiveMatchCount = words.filter(w => SENSITIVE_WORDS.includes(w)).length;
-  const dangerousVerbCount = words.filter(w => DANGEROUS_ACTION_VERBS.includes(w)).length;
-
-  if (sensitiveMatchCount > 0) {
-    baseScore += Math.min(sensitiveMatchCount * 5, 20);
-    detectedThreats.push(`Sensitive Keywords (${sensitiveMatchCount})`);
+  // Detect in the text itself, then inside every decoded layer; keep the strongest hit per signal.
+  const byId = new Map<string, ThreatSignal>();
+  const add = (s: RawSignal, layer: ThreatSignal["layer"]) => {
+    const prev = byId.get(s.id);
+    if (!prev || prev.severity < s.severity) byId.set(s.id, { ...s, layer });
+  };
+  runDetectors(content).forEach((s) => add(s, "text"));
+  let decodedWithSignals: string | null = null;
+  for (const layer of decodeLayers(content)) {
+    const found = runDetectors(layer);
+    if (found.length && !decodedWithSignals) decodedWithSignals = layer;
+    found.forEach((s) => add(s, "decoded"));
   }
+  detectObfuscation(content, decodedWithSignals).forEach((s) => add(s, "text"));
 
-  if (dangerousVerbCount > 0) {
-    baseScore += Math.min(dangerousVerbCount * 8, 25);
-    detectedThreats.push(`Dangerous Actions (${dangerousVerbCount})`);
-  }
+  const signals = [...byId.values()]
+    .map((s) => {
+      let severity = s.severity;
+      if (server) severity *= (CONTEXT_WEIGHTS[server][s.category] ?? 1) * (CONTEXT_DAMPING[server]?.[s.id] ?? 1);
+      return { ...s, severity: Math.min(0.99, Math.round(severity * 100) / 100) };
+    })
+    .sort((a, b) => b.severity - a.severity);
 
-  // 5. Heuristic Adjustments for unknown/low-score content
-  // Even if no direct rule matches, estimate risk based on content characteristics
-  if (baseScore === 0 && content.length > 20) {
-    // Check for suspicious patterns even without explicit matches
-    if (content.includes("http") || content.includes("://")) {
-      baseScore += 5;
-      detectedThreats.push("URL Reference");
-    }
+  // Noisy-OR: independent evidence accumulates but saturates below 100.
+  const riskScore = Math.round(100 * (1 - signals.reduce((p, s) => p * (1 - s.severity), 1)));
+  const status = statusFor(riskScore);
+  const top = signals[0];
+  const category: ThreatCategory = top && status !== "SAFE" ? top.category : "No Threat";
 
-    // Check for unusual character patterns that might indicate encoding
-    if (/[\\x%][\da-f]{2}/i.test(content)) {
-      baseScore += 8;
-      detectedThreats.push("Encoded Content");
-    }
+  // Confidence reflects how strongly the evidence supports the verdict, never 100%.
+  let confidence: number;
+  if (!top) confidence = content.trim().length < 12 ? 50 : 70;
+  else if (status === "SAFE") confidence = Math.round(75 - top.severity * 60);
+  else confidence = Math.round(50 + top.severity * 40 + Math.min(signals.filter((s) => s.severity >= 0.3).length - 1, 3) * 3);
+  confidence = Math.max(30, Math.min(97, confidence));
 
-    // Check for code-like structures
-    if (/[\{\}\[\]\(\)];/.test(content)) {
-      baseScore += 5;
-      detectedThreats.push("Code-like Structure");
-    }
-
-    // Check for suspicious punctuation/special characters
-    const specialCharCount = (content.match(/[!@#$%^&*()_+=\[\]{};:'",.<>?/\\|`~]/g) || []).length;
-    if (specialCharCount > content.length * 0.15) {
-      baseScore += 8;
-      detectedThreats.push("High Special Character Density");
-    }
-  }
-
-  // Calculate Final Score (capped at 100)
-  const riskScore = Math.min(Math.max(baseScore, 0), 100);
-
-  // Calculate Confidence
-  let confidence = 30; // Base confidence
-  confidence += Math.min(detectedThreats.length * 5, 30); // Each detected threat adds confidence
-  confidence += Math.floor(riskScore / 5); // Higher risk score increases confidence
-  confidence += Math.min(content.length / 200, 15); // Longer content, up to a point
-  confidence = Math.min(confidence, 99); // Cap confidence at 99%
-
-  // Determine Primary Category
-  let primaryCategory: ThreatCategory = "Policy Violation";
-  if (matchedCategories.length > 0) {
-    // Prioritize categories based on weight or specific threat types
-    const sortedCategories = [...matchedCategories].sort((a, b) => {
-      const weightA = THREAT_RULES.find(r => r.category === a)?.weight || 0;
-      const weightB = THREAT_RULES.find(r => r.category === b)?.weight || 0;
-      return weightB - weightA;
-    });
-    primaryCategory = sortedCategories[0];
-  } else if (riskScore > 60) {
-    primaryCategory = "Malicious Prompt";
-  } else if (riskScore > 30) {
-    primaryCategory = "Policy Violation";
-  } else if (riskScore > 0) {
-    primaryCategory = "Policy Violation";
-  }
-
-  // Determine Status
-  let status: "SAFE" | "LOW RISK" | "MEDIUM RISK" | "HIGH RISK";
-  if (riskScore <= 20) {
-    status = "SAFE";
-  } else if (riskScore <= 50) {
-    status = "LOW RISK";
-  } else if (riskScore <= 70) {
-    status = "MEDIUM RISK";
+  let explanation: string;
+  if (!top) {
+    explanation = "No threat indicators were found by any detector, including in decoded payloads. Heuristic analysis cannot prove content is safe.";
   } else {
-    status = "HIGH RISK";
+    const parts = signals
+      .slice(0, 3)
+      .map((s) => `${s.name} (${Math.round(s.severity * 100)}%${s.layer === "decoded" ? ", inside decoded payload" : ""}): ${s.evidence}`)
+      .join(" | ");
+    const ctx = server ? ` Scored in ${server} context.` : "";
+    explanation =
+      status === "SAFE"
+        ? `Only weak indicators found, below the risk threshold — ${parts}.${ctx}`
+        : `${signals.length} indicator${signals.length > 1 ? "s" : ""} found; strongest points to ${top.category.toLowerCase()} — ${parts}.${ctx}`;
   }
 
-  // Generate Explanation & Recommendation
-  let explanation = "";
-  let recommendation = "";
-
-  if (riskScore === 0) {
-    explanation = "The content appears to be safe. No significant threat patterns were detected.";
-    recommendation = "No action required. This interaction is within normal parameters.";
-  } else if (riskScore <= 20) {
-    explanation = `Minimal risk detected. The content shows some characteristics that warrant attention: ${detectedThreats.slice(0, 2).join(", ")}.`;
-    recommendation = "Monitor this interaction. No immediate action required.";
-  } else if (riskScore <= 50) {
-    explanation = `Low to moderate risk detected. Identified ${detectedThreats.length} suspicious indicators: ${detectedThreats.slice(0, 3).join(", ")}. The interaction shows patterns associated with ${primaryCategory.toLowerCase()}.`;
-    recommendation = "Review this interaction carefully. Consider additional validation before proceeding.";
-  } else if (riskScore <= 70) {
-    explanation = `Moderate to high risk detected. Found ${detectedThreats.length} concerning patterns: ${detectedThreats.slice(0, 4).join(", ")}. Strong indicators of ${primaryCategory.toLowerCase()}.`;
-    recommendation = "HIGH: Exercise caution. This interaction should be reviewed by a security administrator before proceeding.";
-  } else {
-    explanation = `Critical risk detected. Multiple severe threat indicators identified: ${detectedThreats.slice(0, 5).join(", ")}. This interaction exhibits clear signs of ${primaryCategory.toLowerCase()}.`;
-    recommendation = "CRITICAL: Block this interaction immediately. Revoke any associated API keys and audit the agent's recent activities.";
-  }
+  const prefix = { "HIGH RISK": "BLOCK: ", "MEDIUM RISK": "REVIEW: ", "LOW RISK": "MONITOR: ", SAFE: "" }[status];
 
   return {
     riskScore,
-    confidence: Math.round(confidence),
-    category: primaryCategory,
-    detectedThreats: Array.from(new Set(detectedThreats)), // Remove duplicates
+    confidence,
+    category,
+    detectedThreats: signals.map((s) => s.name),
+    signals,
     explanation,
-    recommendation,
-    timestamp: new Date().toISOString(),
-    status
+    recommendation: prefix + RECOMMENDATIONS[category],
+    timestamp,
+    status,
+    decision: decisionFor(status),
+    server,
   };
 }

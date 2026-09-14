@@ -4,8 +4,7 @@
  * Suspicious Instructions, Prompt Injection, Recommended Action,
  * Explainability Section, Timeline
  */
-import { useEffect, useState } from "react";
-import { useLocation } from "wouter";
+import { useLocation, useSearch } from "wouter";
 import { motion } from "framer-motion";
 import {
   ShieldAlert,
@@ -27,8 +26,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { toast } from "sonner";
-import { ThreatAnalysis, ThreatCategory } from "../threatEngine";
+import { getAnalysis, serverLabel, useAnalysisHistory } from "@/lib/analysisHistory";
 
 const fadeUp = {
   initial: { opacity: 0, y: 12 },
@@ -83,36 +81,10 @@ function RiskMeter({ score }: { score: number }) {
 
 export default function ThreatReportPage() {
   const [, setLocation] = useLocation();
-  const [threatReport, setThreatReport] = useState<ThreatAnalysis | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    // Retrieve analysis results from sessionStorage
-    const storedAnalysis = sessionStorage.getItem('currentThreatAnalysis');
-    if (storedAnalysis) {
-      try {
-        const analysis = JSON.parse(storedAnalysis);
-        setThreatReport(analysis);
-      } catch (error) {
-        console.error("Failed to parse threat analysis:", error);
-        toast.error("Failed to load threat report");
-        setLocation("/analyze");
-      }
-    } else {
-      // No analysis results found, redirect back to analyze page
-      toast.error("No analysis results found. Please analyze an interaction first.");
-      setLocation("/analyze");
-    }
-    setLoading(false);
-  }, [setLocation]);
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-screen">
-        <Loader2 className="animate-spin text-teal" size={32} />
-      </div>
-    );
-  }
+  const search = useSearch();
+  const history = useAnalysisHistory();
+  const requestedId = new URLSearchParams(search).get("id");
+  const threatReport = requestedId ? getAnalysis(requestedId) : history[0];
 
   if (!threatReport) {
     return (
@@ -122,7 +94,7 @@ export default function ThreatReportPage() {
             <AlertCircle size={48} className="mx-auto mb-4 text-amber" />
             <h3 className="font-display text-xl font-bold text-foreground mb-2">No Report Available</h3>
             <p className="text-muted-foreground mb-6">
-              Please analyze an interaction first to view the threat report.
+              {requestedId ? `Report ${requestedId} was not found in this browser's history.` : "Analyze an interaction first to view its threat report."}
             </p>
             <Button onClick={() => setLocation("/analyze")} className="bg-teal text-background hover:bg-teal/90">
               Go to Analyze <ArrowRight size={16} className="ml-2" />
@@ -138,8 +110,8 @@ export default function ThreatReportPage() {
       {/* Header */}
       <motion.div {...fadeUp} className="mb-8">
         <h1 className="font-display text-3xl font-bold text-foreground mb-2">Threat Analysis Report</h1>
-        <p className="text-muted-foreground">
-          Detailed security assessment and recommendations for the analyzed MCP interaction
+        <p className="text-muted-foreground font-mono text-sm">
+          {threatReport.id} · {serverLabel(threatReport.server)} · {new Date(threatReport.timestamp).toLocaleString()}
         </p>
       </motion.div>
 
@@ -184,14 +156,18 @@ export default function ThreatReportPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-4 pt-4 border-t border-border/30">
+            <div className="grid grid-cols-3 gap-4 pt-4 border-t border-border/30">
               <div>
                 <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-1">Confidence</p>
                 <p className="text-xl font-bold text-foreground">{threatReport.confidence}%</p>
               </div>
               <div>
-                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-1">Threats Found</p>
-                <p className="text-xl font-bold text-foreground">{threatReport.detectedThreats.length}</p>
+                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-1">Indicators</p>
+                <p className="text-xl font-bold text-foreground">{threatReport.signals.length}</p>
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-1">Decision</p>
+                <p className="text-xl font-bold text-foreground capitalize">{threatReport.decision}</p>
               </div>
             </div>
           </CardContent>
@@ -232,57 +208,67 @@ export default function ThreatReportPage() {
         </Card>
       </motion.div>
 
-      {/* Detected Threats */}
-      {threatReport.detectedThreats.length > 0 && (
-        <motion.div {...fadeUp}>
-          <Card className="bg-card/60 border-border/50">
-            <CardHeader className="border-b border-border/30">
-              <CardTitle className="text-lg flex items-center gap-2">
-                <ShieldAlert size={20} className="text-amber" />
-                Detected Threats ({threatReport.detectedThreats.length})
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="p-6">
-              <div className="flex flex-wrap gap-2">
-                {threatReport.detectedThreats.map((threat: string, i: number) => (
-                  <Badge key={i} variant="outline" className="text-[10px] border-amber/30 text-amber">
-                    {threat}
-                  </Badge>
-                ))}
-              </div>
-            </CardContent>
-          </Card>
-        </motion.div>
-      )}
-
-      {/* Policy Violations */}
+      {/* Evidence */}
       <motion.div {...fadeUp}>
         <Card className="bg-card/60 border-border/50">
           <CardHeader className="border-b border-border/30">
             <CardTitle className="text-lg flex items-center gap-2">
-              <Lock size={20} className="text-crimson" />
-              Policy Violations
+              <ShieldAlert size={20} className="text-amber" />
+              Detection Evidence ({threatReport.signals.length})
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="p-0">
+            {threatReport.signals.length === 0 ? (
+              <div className="flex items-center gap-3 text-teal p-6">
+                <CheckCircle2 size={16} />
+                <p className="text-sm">No detector produced an indicator for this content.</p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-border/50 bg-background/30 text-left text-xs uppercase tracking-wider text-muted-foreground">
+                      <th className="px-4 py-3">Indicator</th>
+                      <th className="px-4 py-3">Category</th>
+                      <th className="px-4 py-3">Severity</th>
+                      <th className="px-4 py-3">Matched Evidence</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {threatReport.signals.map((s) => (
+                      <tr key={s.id} className="border-b border-border/30 align-top">
+                        <td className="px-4 py-3 font-medium text-foreground whitespace-nowrap">
+                          {s.name}
+                          {s.layer === "decoded" && (
+                            <Badge variant="outline" className="ml-2 text-[10px] border-amber/30 text-amber">decoded</Badge>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">{s.category}</td>
+                        <td className="px-4 py-3 font-mono text-xs text-foreground">{Math.round(s.severity * 100)}%</td>
+                        <td className="px-4 py-3 font-mono text-xs text-muted-foreground break-all">{s.evidence}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </motion.div>
+
+      {/* Analysed content */}
+      <motion.div {...fadeUp}>
+        <Card className="bg-card/60 border-border/50">
+          <CardHeader className="border-b border-border/30">
+            <CardTitle className="text-lg flex items-center gap-2">
+              <FileText size={20} className="text-teal" />
+              Analyzed Content
             </CardTitle>
           </CardHeader>
           <CardContent className="p-6">
-            {threatReport.riskScore > 40 ? (
-              <div className="space-y-3">
-                <div className="flex items-start gap-3">
-                  <Ban size={16} className="text-crimson mt-1 shrink-0" />
-                  <div>
-                    <p className="font-semibold text-foreground text-sm">Suspicious Pattern Detected</p>
-                    <p className="text-xs text-muted-foreground mt-1">
-                      The interaction contains patterns that may violate security policies.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="flex items-center gap-3 text-teal">
-                <CheckCircle2 size={16} />
-                <p className="text-sm">No policy violations detected</p>
-              </div>
-            )}
+            <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-background/40 border border-border/30 p-4 font-mono text-xs text-muted-foreground">
+              {threatReport.input}
+            </pre>
           </CardContent>
         </Card>
       </motion.div>
@@ -296,6 +282,11 @@ export default function ThreatReportPage() {
         >
           Analyze Another
         </Button>
+        {threatReport.signals.length > 0 && (
+          <Button variant="outline" onClick={() => setLocation(`/replay?id=${threatReport.id}`)} className="border-border/50">
+            Replay Detection
+          </Button>
+        )}
         <Button
           onClick={() => setLocation("/dashboard")}
           className="bg-teal text-background hover:bg-teal/90"
