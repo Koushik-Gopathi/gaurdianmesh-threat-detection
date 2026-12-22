@@ -21,6 +21,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Logo } from "@/components/Logo";
 import { DETECTOR_COUNT } from "../threatEngine";
 
 const features = [
@@ -77,7 +78,7 @@ export default function LandingPage() {
       <header className="fixed top-0 left-0 right-0 z-50 border-b border-border/50 bg-background/80 backdrop-blur-xl">
         <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <img src="/manus-storage/guardianmesh_logo_a32bf68d.png" alt="GuardianMesh" className="w-8 h-8" />
+            <Logo size={30} className="text-teal" />
             <span className="font-display font-bold text-lg text-foreground">GuardianMesh AI</span>
           </div>
           <nav className="hidden md:flex items-center gap-8">
@@ -102,10 +103,12 @@ export default function LandingPage() {
       <section className="relative min-h-screen flex items-center justify-center overflow-hidden pt-16">
         {/* Background */}
         <div className="absolute inset-0">
-          <img
-            src="/manus-storage/hero-bg_51658956.png"
-            alt=""
-            className="w-full h-full object-cover opacity-40"
+          <div
+            className="w-full h-full"
+            style={{
+              background:
+                "radial-gradient(70% 55% at 50% 0%, oklch(0.77 0.14 175 / 18%) 0%, transparent 70%), radial-gradient(45% 40% at 85% 25%, oklch(0.64 0.22 25 / 10%) 0%, transparent 70%)",
+            }}
           />
           <div className="absolute inset-0 bg-gradient-to-b from-background/40 via-background/60 to-background" />
         </div>
@@ -357,7 +360,7 @@ export default function LandingPage() {
       <footer className="border-t border-border/50 py-12 px-6">
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-6">
           <div className="flex items-center gap-3">
-            <img src="/manus-storage/logo_26f5396c.png" alt="GuardianMesh" className="w-7 h-7 rounded" />
+            <Logo size={26} className="text-teal" />
             <span className="font-display font-semibold text-foreground">GuardianMesh AI</span>
           </div>
           <div className="flex items-center gap-6 text-sm text-muted-foreground">

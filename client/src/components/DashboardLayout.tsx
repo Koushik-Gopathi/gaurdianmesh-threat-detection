@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { useTheme } from "@/contexts/ThemeContext";
 import { Button } from "@/components/ui/button";
+import { Logo } from "@/components/Logo";
 
 const navItems = [
   { path: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -66,11 +67,7 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
         {/* Logo area */}
         <div className={`flex items-center ${expanded ? "px-4" : "px-3 justify-center"} h-16 border-b border-border`}>
           <Link href="/" className="flex items-center gap-3 shrink-0">
-            <img
-              src="/manus-storage/guardianmesh_logo_a32bf68d.png"
-              alt="GuardianMesh"
-              className="w-8 h-8"
-            />
+            <Logo size={30} className="text-teal" />
             {expanded && (
               <span className="font-display font-bold text-lg tracking-tight whitespace-nowrap text-foreground">
                 GuardianMesh
