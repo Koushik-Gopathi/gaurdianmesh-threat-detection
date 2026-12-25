@@ -65,8 +65,24 @@ export interface ThreatAnalysis {
   server?: McpServer;
 }
 
+/**
+ * Inclusive upper bounds for each risk band. A score above `medium` is HIGH RISK.
+ * Configurable so an operator can run a stricter or looser posture.
+ */
+export interface RiskThresholds {
+  safe: number;
+  low: number;
+  medium: number;
+}
+
+export const DEFAULT_THRESHOLDS: RiskThresholds = { safe: 20, low: 50, medium: 70 };
+
 export interface AnalyzeOptions {
   server?: McpServer | string;
+  /** Override the boundaries between SAFE / LOW RISK / MEDIUM RISK / HIGH RISK. */
+  thresholds?: RiskThresholds;
+  /** Categories to ignore: their signals are dropped before the score is computed. */
+  disabledCategories?: readonly ThreatCategory[];
 }
 
 /* ────────────────────────────────────────────────────────────────────────── */
@@ -837,10 +853,10 @@ const RECOMMENDATIONS: Record<ThreatCategory, string> = {
   "No Threat": "No action required. Continue normal monitoring.",
 };
 
-export function statusFor(score: number): RiskStatus {
-  if (score <= 20) return "SAFE";
-  if (score <= 50) return "LOW RISK";
-  if (score <= 70) return "MEDIUM RISK";
+export function statusFor(score: number, thresholds: RiskThresholds = DEFAULT_THRESHOLDS): RiskStatus {
+  if (score <= thresholds.safe) return "SAFE";
+  if (score <= thresholds.low) return "LOW RISK";
+  if (score <= thresholds.medium) return "MEDIUM RISK";
   return "HIGH RISK";
 }
 
@@ -878,6 +894,8 @@ function detectObfuscation(raw: string, decodedWithSignals: string | null): RawS
 export function analyzeThreat(content: string, options: AnalyzeOptions = {}): ThreatAnalysis {
   const timestamp = new Date().toISOString();
   const server = isServer(options.server) ? options.server : undefined;
+  const thresholds = options.thresholds ?? DEFAULT_THRESHOLDS;
+  const muted = new Set(options.disabledCategories ?? []);
 
   if (!content || content.trim().length === 0) {
     return {
@@ -911,6 +929,7 @@ export function analyzeThreat(content: string, options: AnalyzeOptions = {}): Th
   detectObfuscation(content, decodedWithSignals).forEach((s) => add(s, "text"));
 
   const signals = [...byId.values()]
+    .filter((s) => !muted.has(s.category))
     .map((s) => {
       let severity = s.severity;
       if (server) severity *= (CONTEXT_WEIGHTS[server][s.category] ?? 1) * (CONTEXT_DAMPING[server]?.[s.id] ?? 1);
@@ -920,7 +939,7 @@ export function analyzeThreat(content: string, options: AnalyzeOptions = {}): Th
 
   // Noisy-OR: independent evidence accumulates but saturates below 100.
   const riskScore = Math.round(100 * (1 - signals.reduce((p, s) => p * (1 - s.severity), 1)));
-  const status = statusFor(riskScore);
+  const status = statusFor(riskScore, thresholds);
   const top = signals[0];
   const category: ThreatCategory = top && status !== "SAFE" ? top.category : "No Threat";
 

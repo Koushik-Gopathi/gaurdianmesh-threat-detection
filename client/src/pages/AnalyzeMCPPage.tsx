@@ -27,6 +27,7 @@ import { toast } from "sonner";
 import { analyzeThreat, DETECTOR_COUNT, type McpServer, type ThreatAnalysis } from "../threatEngine";
 import { saveAnalysis } from "@/lib/analysisHistory";
 import { findSpans, segment } from "@/lib/highlight";
+import { useSettings } from "@/lib/settings";
 
 const mcpServers: { id: McpServer; label: string; icon: React.ElementType }[] = [
   { id: "github", label: "GitHub", icon: Code2 },
@@ -121,14 +122,25 @@ function DecisionPill({ decision }: { decision: ThreatAnalysis["decision"] }) {
 
 export default function AnalyzeMCPPage() {
   const [, setLocation] = useLocation();
-  const [server, setServer] = useState<McpServer>("github");
+  const settings = useSettings();
+  const [server, setServer] = useState<McpServer>(settings.defaultServer || "github");
   const [content, setContent] = useState("");
   const [hovered, setHovered] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Scoring is fast, but deferring keeps typing smooth on long pastes.
   const deferred = useDeferredValue(content);
-  const analysis = useMemo(() => (deferred.trim() ? analyzeThreat(deferred, { server }) : null), [deferred, server]);
+  const analysis = useMemo(
+    () =>
+      deferred.trim()
+        ? analyzeThreat(deferred, {
+            server,
+            thresholds: settings.thresholds,
+            disabledCategories: settings.disabledCategories,
+          })
+        : null,
+    [deferred, server, settings],
+  );
   const segments = useMemo(
     () => (analysis && analysis.signals.length ? segment(deferred, findSpans(deferred, analysis.signals)) : []),
     [deferred, analysis],
