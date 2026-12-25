@@ -28,22 +28,22 @@ const features = [
   {
     icon: ShieldAlert,
     title: "Prompt Injection Detection",
-    desc: "Detect and neutralize prompt injection attacks targeting AI agents communicating through MCP servers in real time.",
+    desc: "Catches instructions hidden in content an agent reads, including attempts disguised with spacing, unicode look-alikes or encoding.",
   },
   {
     icon: Brain,
-    title: "AI Risk Scoring",
-    desc: "Machine-learning powered risk assessment that scores every interaction and explains the reasoning behind each decision.",
+    title: "Traceable Risk Scoring",
+    desc: "Rule-based detectors score each interaction from 0 to 100. No model and no training data — every point traces back to text you can read.",
   },
   {
     icon: ScanSearch,
-    title: "MCP Server Monitoring",
-    desc: "Continuous inspection of all MCP server interactions with real-time threat detection and policy enforcement.",
+    title: "Server-Aware Scoring",
+    desc: "The same text is weighted by where it came from: SQL tricks count for more against a database, shell syntax for less against a repo.",
   },
   {
     icon: Lock,
-    title: "Policy Engine",
-    desc: "Define and enforce custom security policies. GuardianMesh validates every request against your organizational rules.",
+    title: "Tunable Risk Bands",
+    desc: "Move the boundaries between block, review and allow, and mute categories that do not apply to you. Changes apply to the next scan.",
   },
   {
     icon: Eye,
@@ -129,12 +129,12 @@ export default function LandingPage() {
           <div className="glass-panel rounded-xl p-4 w-56 glow-teal">
             <div className="flex items-center gap-2 mb-3">
               <AlertTriangle size={14} className="text-amber" />
-              <span className="text-xs font-mono text-amber">THREAT DETECTED</span>
+              <span className="text-xs font-mono text-amber">EXAMPLE RESULT</span>
             </div>
             <p className="text-xs text-muted-foreground font-mono">Prompt injection attempt on GitHub MCP</p>
             <div className="mt-2 flex gap-2">
               <span className="text-[10px] px-2 py-0.5 rounded-full bg-crimson/20 text-crimson font-mono">BLOCKED</span>
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-teal/20 text-teal font-mono">0.34s</span>
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-teal/20 text-teal font-mono">96 / 100</span>
             </div>
           </div>
         </motion.div>
@@ -148,9 +148,9 @@ export default function LandingPage() {
           <div className="glass-panel rounded-xl p-4 w-52 glow-teal">
             <div className="flex items-center gap-2 mb-3">
               <Shield size={14} className="text-teal" />
-              <span className="text-xs font-mono text-teal">SHIELD ACTIVE</span>
+              <span className="text-xs font-mono text-teal">DETECTION ENGINE</span>
             </div>
-            <p className="text-xs text-muted-foreground font-mono">Monitoring 12 MCP servers</p>
+            <p className="text-xs text-muted-foreground font-mono">{DETECTOR_COUNT} detector families, 5 decoding layers</p>
             <div className="mt-2 h-1.5 rounded-full bg-muted overflow-hidden">
               <motion.div
                 initial={{ width: 0 }}
@@ -159,7 +159,7 @@ export default function LandingPage() {
                 className="h-full rounded-full bg-gradient-to-r from-teal to-cyan-500"
               />
             </div>
-            <p className="text-[10px] text-muted-foreground mt-1 font-mono">97% trust score</p>
+            <p className="text-[10px] text-muted-foreground mt-1 font-mono">Runs entirely in your browser</p>
           </div>
         </motion.div>
 
@@ -192,8 +192,8 @@ export default function LandingPage() {
             transition={{ duration: 0.6, delay: 0.2 }}
             className="text-lg md:text-xl text-muted-foreground max-w-2xl mx-auto mb-10 leading-relaxed"
           >
-            GuardianMesh AI inspects every interaction between AI agents and MCP servers.
-            Detect prompt injections, enforce policies, and explain every decision — in real time.
+            GuardianMesh scores content passing between AI agents and MCP servers.
+            Paste an interaction to see what fired, why it scored as it did, and what to do about it.
           </motion.p>
 
           <motion.div
@@ -261,7 +261,7 @@ export default function LandingPage() {
               How GuardianMesh Works
             </h2>
             <p className="text-muted-foreground max-w-2xl mx-auto">
-              A transparent pipeline that inspects, analyzes, and decides — before any AI action executes.
+              Five stages between the text you paste and the verdict you get back.
             </p>
           </motion.div>
 
@@ -273,11 +273,11 @@ export default function LandingPage() {
               {/* Flow diagram */}
               <div className="flex flex-col md:flex-row items-center justify-between gap-4 md:gap-2">
                 {[
-                  { label: "AI Agent", sub: "Initiates request" },
-                  { label: "GuardianMesh", sub: "Intercepts" },
+                  { label: "Interaction", sub: "Pasted in" },
+                  { label: "Normalise", sub: "Unmask tricks" },
                   { label: "Threat Detection", sub: "Analyze" },
                   { label: "Risk Engine", sub: "Score" },
-                  { label: "Policy Engine", sub: "Validate" },
+                  { label: "Risk Bands", sub: "Compare" },
                   { label: "Decision", sub: "Allow / Block" },
                 ].map((step, i, arr) => (
                   <div key={step.label} className="flex items-center gap-2 md:gap-3">
@@ -298,7 +298,7 @@ export default function LandingPage() {
               <div className="mt-8 pt-6 border-t border-border/50">
                 <div className="flex items-center gap-3 text-sm text-muted-foreground">
                   <div className="w-2 h-2 rounded-full bg-teal animate-pulse" />
-                  <span className="font-mono">Average inspection time: 34ms per request</span>
+                  <span className="font-mono">No network call: content never leaves the browser</span>
                 </div>
               </div>
             </div>
@@ -311,10 +311,10 @@ export default function LandingPage() {
         <div className="max-w-7xl mx-auto">
           <motion.div {...fadeUp} className="text-center mb-16">
             <h2 className="font-display text-3xl md:text-4xl font-bold text-foreground mb-4">
-              Enterprise-Grade Performance
+              What Is Actually Running
             </h2>
             <p className="text-muted-foreground max-w-2xl mx-auto">
-              Built for zero-trust environments where every interaction must be verified.
+              Counts you can check against the source, not benchmark claims.
             </p>
           </motion.div>
 
