@@ -87,9 +87,7 @@ export default function LandingPage() {
             <a href="#stats" className="text-sm text-muted-foreground hover:text-foreground transition-colors">Metrics</a>
           </nav>
           <div className="flex items-center gap-3">
-            <Link href="/dashboard">
-              <Button variant="ghost" size="sm" className="text-sm">Sign In</Button>
-            </Link>
+            {/* No accounts in this build, so no sign-in: the dashboard is the only entry point. */}
             <Link href="/dashboard">
               <Button size="sm" className="text-sm bg-teal/20 text-teal hover:bg-teal/30 border border-teal/30">
                 Launch Dashboard <ChevronRight size={14} className="ml-1" />
