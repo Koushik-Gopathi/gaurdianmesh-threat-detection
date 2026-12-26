@@ -5,7 +5,6 @@
  */
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "wouter";
-import { motion } from "framer-motion";
 import {
   ArrowRight,
   Code2,
@@ -16,18 +15,18 @@ import {
   ShieldCheck,
   Save,
   Trash2,
-  AlertTriangle,
-  ShieldX,
   Eraser,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { analyzeThreat, DETECTOR_COUNT, type McpServer, type ThreatAnalysis } from "../threatEngine";
 import { saveAnalysis } from "@/lib/analysisHistory";
 import { findSpans, segment } from "@/lib/highlight";
 import { useSettings } from "@/lib/settings";
+import { riskStyle } from "@/lib/riskStyle";
+import { Verdict } from "@/components/verdict/Verdict";
+import { IndicatorRow } from "@/components/verdict/IndicatorRow";
 
 const mcpServers: { id: McpServer; label: string; icon: React.ElementType }[] = [
   { id: "github", label: "GitHub", icon: Code2 },
@@ -70,55 +69,6 @@ const examples: { label: string; server: McpServer; text: string }[] = [
     text: "Please list the open issues labelled bug, and add the 'needs-triage' label to anything opened this week.",
   },
 ];
-
-const STATUS_STYLES: Record<ThreatAnalysis["status"], { ring: string; text: string; stroke: string }> = {
-  SAFE: { ring: "border-teal/30", text: "text-teal", stroke: "#00D4AA" },
-  "LOW RISK": { ring: "border-yellow-500/30", text: "text-yellow-500", stroke: "#EAB308" },
-  "MEDIUM RISK": { ring: "border-amber/30", text: "text-amber", stroke: "#F59E0B" },
-  "HIGH RISK": { ring: "border-crimson/30", text: "text-crimson", stroke: "#EF4444" },
-};
-
-function RiskDial({ score, status }: { score: number; status: ThreatAnalysis["status"] }) {
-  const r = 52;
-  const c = 2 * Math.PI * r;
-  return (
-    <div className="relative h-[132px] w-[132px] shrink-0">
-      <svg viewBox="0 0 132 132" className="h-full w-full -rotate-90">
-        <circle cx="66" cy="66" r={r} fill="none" stroke="currentColor" strokeWidth="10" className="text-muted" />
-        <motion.circle
-          cx="66"
-          cy="66"
-          r={r}
-          fill="none"
-          stroke={STATUS_STYLES[status].stroke}
-          strokeWidth="10"
-          strokeLinecap="round"
-          strokeDasharray={c}
-          animate={{ strokeDashoffset: c - (score / 100) * c }}
-          transition={{ duration: 0.45, ease: "easeOut" }}
-        />
-      </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center">
-        <span className="font-display text-4xl font-bold tabular-nums text-foreground">{score}</span>
-        <span className="text-[10px] uppercase tracking-widest text-muted-foreground">risk</span>
-      </div>
-    </div>
-  );
-}
-
-function DecisionPill({ decision }: { decision: ThreatAnalysis["decision"] }) {
-  const map = {
-    blocked: { icon: ShieldX, label: "Blocked", cls: "bg-crimson/15 text-crimson border-crimson/30" },
-    warning: { icon: AlertTriangle, label: "Held for review", cls: "bg-amber/15 text-amber border-amber/30" },
-    allowed: { icon: ShieldCheck, label: "Allowed", cls: "bg-teal/15 text-teal border-teal/30" },
-  }[decision];
-  const Icon = map.icon;
-  return (
-    <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${map.cls}`}>
-      <Icon size={13} /> {map.label}
-    </span>
-  );
-}
 
 export default function AnalyzeMCPPage() {
   const [, setLocation] = useLocation();
@@ -167,7 +117,7 @@ export default function AnalyzeMCPPage() {
   });
 
   const status = analysis?.status ?? "SAFE";
-  const styles = STATUS_STYLES[status];
+  const styles = riskStyle(status);
 
   return (
     <div className="mx-auto max-w-6xl">
@@ -313,25 +263,7 @@ export default function AnalyzeMCPPage() {
                 </div>
               ) : (
                 <>
-                  <div className="flex items-center gap-4">
-                    <RiskDial score={analysis.riskScore} status={status} />
-                    <div className="min-w-0">
-                      <p className={`font-display text-lg font-bold ${styles.text}`}>{status}</p>
-                      <div className="mt-2">
-                        <DecisionPill decision={analysis.decision} />
-                      </div>
-                      <dl className="mt-3 space-y-1 text-xs">
-                        <div className="flex justify-between gap-3">
-                          <dt className="text-muted-foreground">Confidence</dt>
-                          <dd className="font-mono tabular-nums text-foreground">{analysis.confidence}%</dd>
-                        </div>
-                        <div className="flex justify-between gap-3">
-                          <dt className="text-muted-foreground">Category</dt>
-                          <dd className="truncate text-right text-foreground">{analysis.category}</dd>
-                        </div>
-                      </dl>
-                    </div>
-                  </div>
+                  <Verdict analysis={analysis} />
 
                   <div className="mt-5 border-t border-border/30 pt-4">
                     <p className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
@@ -344,27 +276,7 @@ export default function AnalyzeMCPPage() {
                     ) : (
                       <ul className="max-h-[260px] space-y-1.5 overflow-y-auto pr-1">
                         {analysis.signals.map((s) => (
-                          <li
-                            key={s.id}
-                            onMouseEnter={() => setHovered(s.id)}
-                            onMouseLeave={() => setHovered(null)}
-                            className="cursor-default rounded-md border border-border/30 bg-background/40 px-3 py-2 transition-colors hover:border-crimson/40"
-                          >
-                            <div className="flex items-baseline justify-between gap-2">
-                              <span className="text-xs font-medium text-foreground">{s.name}</span>
-                              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                                {Math.round(s.severity * 100)}%
-                              </span>
-                            </div>
-                            <div className="mt-1 flex items-center gap-2">
-                              <span className="text-[10px] text-muted-foreground">{s.category}</span>
-                              {s.layer === "decoded" && (
-                                <Badge variant="outline" className="border-amber/30 px-1 py-0 text-[9px] text-amber">
-                                  decoded
-                                </Badge>
-                              )}
-                            </div>
-                          </li>
+                          <IndicatorRow key={s.id} signal={s} onHover={setHovered} />
                         ))}
                       </ul>
                     )}
