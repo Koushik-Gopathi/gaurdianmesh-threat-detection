@@ -4,76 +4,48 @@
  */
 import { useSyncExternalStore } from "react";
 import type { ThreatAnalysis } from "../threatEngine";
+import { createHistoryStore, type AnalysisRecord, type HistoryBackend } from "./historyStore";
 
-export interface AnalysisRecord extends ThreatAnalysis {
-  id: string;
-  /** The analysed content (truncated for storage). */
-  input: string;
-}
+export type { AnalysisRecord };
 
 const STORAGE_KEY = "guardianmesh.analyses.v1";
-const MAX_RECORDS = 500;
-const MAX_INPUT_CHARS = 4000;
 
-const listeners = new Set<() => void>();
-let cache: AnalysisRecord[] | null = null;
-
-function read(): AnalysisRecord[] {
-  if (cache) return cache;
-  try {
-    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]");
-    cache = Array.isArray(parsed) ? parsed.filter((r) => r && Array.isArray(r.signals)) : [];
-  } catch {
-    cache = [];
-  }
-  return cache;
-}
-
-function write(records: AnalysisRecord[]) {
-  cache = records;
-  try {
+const localStorageBackend: HistoryBackend = {
+  load() {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]");
+    } catch {
+      return [];
+    }
+  },
+  persist(records) {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
-  } catch {
-    /* storage full or unavailable — keep in-memory copy */
-  }
-  listeners.forEach((l) => l());
-}
+  },
+};
+
+const store = createHistoryStore(localStorageBackend);
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (e) => {
-    if (e.key === STORAGE_KEY) {
-      cache = null;
-      listeners.forEach((l) => l());
-    }
+    if (e.key === STORAGE_KEY) store.refresh();
   });
 }
 
 export function saveAnalysis(analysis: ThreatAnalysis, input: string): AnalysisRecord {
-  const record: AnalysisRecord = {
-    ...analysis,
-    id: `THR-${analysis.timestamp.slice(0, 10).replace(/-/g, "")}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`,
-    input: input.length > MAX_INPUT_CHARS ? input.slice(0, MAX_INPUT_CHARS) + "…" : input,
-  };
-  write([record, ...read()].slice(0, MAX_RECORDS));
-  return record;
+  return store.save(analysis, input);
 }
 
 export function getAnalysis(id: string | null | undefined): AnalysisRecord | undefined {
-  return id ? read().find((r) => r.id === id) : undefined;
+  return store.get(id);
 }
 
 export function clearHistory() {
-  write([]);
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
+  store.clear();
 }
 
 /** Newest first. */
 export function useAnalysisHistory(): AnalysisRecord[] {
-  return useSyncExternalStore(subscribe, read, () => []);
+  return useSyncExternalStore(store.subscribe, store.list, () => []);
 }
 
 export const SERVER_LABELS: Record<string, string> = {
