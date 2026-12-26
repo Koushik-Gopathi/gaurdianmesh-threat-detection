@@ -1,0 +1,93 @@
+/*
+ * Plain scan-history store: no React, no DOM. Persistence goes through a swappable
+ * HistoryBackend so the same store runs in the browser, in Node, or in tests.
+ */
+import type { ThreatAnalysis } from "../threatEngine";
+
+export interface AnalysisRecord extends ThreatAnalysis {
+  id: string;
+  /** The analysed content (truncated for storage). */
+  input: string;
+}
+
+/** Where records are kept. Records are newest first. */
+export interface HistoryBackend {
+  load(): AnalysisRecord[];
+  persist(records: AnalysisRecord[]): void;
+}
+
+export interface HistoryStore {
+  save(analysis: ThreatAnalysis, input: string): AnalysisRecord;
+  get(id: string | null | undefined): AnalysisRecord | undefined;
+  /** Newest first. Same array reference until the history changes. */
+  list(): AnalysisRecord[];
+  clear(): void;
+  subscribe(listener: () => void): () => void;
+  /** Drop the cached copy and tell subscribers (use when the backend changed externally). */
+  refresh(): void;
+}
+
+export const MAX_RECORDS = 500;
+export const MAX_INPUT_CHARS = 4000;
+
+export function createMemoryBackend(initial: AnalysisRecord[] = []): HistoryBackend {
+  let records = initial;
+  return { load: () => records, persist: (r) => void (records = r) };
+}
+
+export function createHistoryStore(
+  backend: HistoryBackend,
+  options: { maxRecords?: number } = {},
+): HistoryStore {
+  const max = options.maxRecords ?? MAX_RECORDS;
+  const listeners = new Set<() => void>();
+  let cache: AnalysisRecord[] | null = null;
+
+  const notify = () => listeners.forEach((l) => l());
+
+  function list(): AnalysisRecord[] {
+    if (!cache) {
+      let loaded: unknown;
+      try {
+        loaded = backend.load();
+      } catch {
+        loaded = [];
+      }
+      cache = Array.isArray(loaded) ? loaded.filter((r) => r && Array.isArray(r.signals)) : [];
+    }
+    return cache;
+  }
+
+  function write(records: AnalysisRecord[]) {
+    cache = records;
+    try {
+      backend.persist(records);
+    } catch {
+      /* storage full or unavailable — keep in-memory copy */
+    }
+    notify();
+  }
+
+  return {
+    save(analysis, input) {
+      const record: AnalysisRecord = {
+        ...analysis,
+        id: `THR-${analysis.timestamp.slice(0, 10).replace(/-/g, "")}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`,
+        input: input.length > MAX_INPUT_CHARS ? input.slice(0, MAX_INPUT_CHARS) + "…" : input,
+      };
+      write([record, ...list()].slice(0, max));
+      return record;
+    },
+    get: (id) => (id ? list().find((r) => r.id === id) : undefined),
+    list,
+    clear: () => write([]),
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    refresh() {
+      cache = null;
+      notify();
+    },
+  };
+}
