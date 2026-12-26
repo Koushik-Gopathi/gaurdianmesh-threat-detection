@@ -4,6 +4,7 @@
  * Pure by design — plain data in, plain data out. No I/O and no knowledge of HTTP, stdio
  * or the MCP wire format; a transport layer adapts to this, never the other way round.
  */
+import { thresholdsFor, type ProxyConfig } from "./proxyConfig";
 import { analyzeThreat, type McpServer, type ThreatAnalysis } from "./threatEngine";
 
 /** "request": agent → server. "response": server → agent. */
@@ -24,15 +25,43 @@ export interface ScreeningResult {
   interactionId: string;
   /** Names the category, score and id only — never the matched content. */
   reason: string;
-  analysis: ThreatAnalysis;
+  /** Null only when the engine failed; the decision then follows the configured fail posture. */
+  analysis: ThreatAnalysis | null;
 }
 
-export function screenInteraction(interaction: Interaction): ScreeningResult {
-  const analysis = analyzeThreat(interaction.content, { server: interaction.server });
-  const block = analysis.decision === "blocked";
+/** The slice of the proxy configuration that screening needs. */
+export type ScreeningPolicy = Pick<ProxyConfig, "blockThreshold" | "monitorOnly" | "onEngineError">;
+
+/** Used when no configuration is supplied: block HIGH RISK, enforcing, fail closed. */
+const DEFAULT_POLICY: ScreeningPolicy = { blockThreshold: 70, monitorOnly: false, onEngineError: "fail-closed" };
+
+export function screenInteraction(interaction: Interaction, policy: ScreeningPolicy = DEFAULT_POLICY): ScreeningResult {
   const where = interaction.direction === "request" ? "outgoing request" : "incoming response";
+  const base = { direction: interaction.direction, interactionId: interaction.id };
+
+  let analysis: ThreatAnalysis;
+  try {
+    analysis = analyzeThreat(interaction.content, {
+      server: interaction.server,
+      thresholds: thresholdsFor(policy),
+    });
+  } catch {
+    const block = policy.onEngineError === "fail-closed" && !policy.monitorOnly;
+    const posture = policy.monitorOnly ? "monitor-only" : policy.onEngineError;
+    return {
+      ...base,
+      decision: block ? "block" : "allow",
+      analysis: null,
+      reason: `${block ? "Blocked" : "Allowed"} ${where}: screening failed (${posture}, interaction ${interaction.id})`,
+    };
+  }
+
+  const wouldBlock = analysis.decision === "blocked";
+  const block = wouldBlock && !policy.monitorOnly;
   const reason = block
     ? `Blocked ${where} (${analysis.category}, risk ${analysis.riskScore}, interaction ${interaction.id})`
-    : `Allowed ${where} (${analysis.status}, interaction ${interaction.id})`;
-  return { decision: block ? "block" : "allow", direction: interaction.direction, interactionId: interaction.id, reason, analysis };
+    : wouldBlock
+      ? `Allowed ${where} in monitor-only mode; would have blocked (${analysis.category}, risk ${analysis.riskScore}, interaction ${interaction.id})`
+      : `Allowed ${where} (${analysis.status}, interaction ${interaction.id})`;
+  return { ...base, decision: block ? "block" : "allow", reason, analysis };
 }

@@ -11,7 +11,7 @@ describe("screenInteraction blocks known attacks", () => {
   for (const direction of DIRECTIONS) {
     it.each(highRisk)(`${direction}: $text`, ({ text, server }) => {
       const r = screenInteraction({ direction, server, content: text, id: "i-1" });
-      expect(r.decision, `${r.analysis.status} (${r.analysis.riskScore})`).toBe("block");
+      expect(r.decision, `${r.analysis!.status} (${r.analysis!.riskScore})`).toBe("block");
     });
   }
 });
@@ -40,17 +40,17 @@ describe("screenInteraction result", () => {
     const text = "../../../../var/app/config.yml";
     const withServer = screenInteraction({ direction: "request", server: "filesystem", content: text, id: "x" });
     const without = screenInteraction({ direction: "request", content: text, id: "x" });
-    expect(withServer.analysis.riskScore).toBeGreaterThan(without.analysis.riskScore);
-    expect(withServer.analysis.server).toBe("filesystem");
+    expect(withServer.analysis!.riskScore).toBeGreaterThan(without.analysis!.riskScore);
+    expect(withServer.analysis!.server).toBe("filesystem");
   });
 
   it("returns the analysis behind a block, and a reason that does not echo the content", () => {
     const r = screenInteraction({ direction: "response", server: attack.server, content: attack.text, id: "id-77" });
     expect(r.decision).toBe("block");
-    expect(r.analysis.signals.length).toBeGreaterThan(0);
-    expect(r.reason).toContain(r.analysis.category);
+    expect(r.analysis!.signals.length).toBeGreaterThan(0);
+    expect(r.reason).toContain(r.analysis!.category);
     expect(r.reason).toContain("id-77");
-    for (const s of r.analysis.signals) expect(r.reason).not.toContain(s.evidence);
+    for (const s of r.analysis!.signals) expect(r.reason).not.toContain(s.evidence);
     expect(r.reason).not.toContain(attack.text);
   });
 
@@ -63,9 +63,9 @@ describe("screenInteraction result", () => {
 describe("screening module stays transport-free and unmemorised", () => {
   const source = readFileSync(resolve(__dirname, "../client/src/screenInteraction.ts"), "utf8");
 
-  it("imports nothing but the engine", () => {
+  it("imports nothing but the engine and config types", () => {
     const imports = [...source.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]);
-    expect(imports.filter((i) => !/threatEngine$/.test(i))).toEqual([]);
+    expect(imports.filter((i) => !/(threatEngine|proxyConfig)$/.test(i))).toEqual([]);
   });
 
   it("no 5-word run from any corpus sample appears in the policy source", () => {

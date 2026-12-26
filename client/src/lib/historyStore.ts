@@ -14,6 +14,11 @@ export interface AnalysisRecord extends ThreatAnalysis {
 export interface HistoryBackend {
   load(): AnalysisRecord[];
   persist(records: AnalysisRecord[]): void;
+  /**
+   * Optional atomic read-modify-write against the freshest stored state, for backends
+   * shared between processes. Returns the records that were written.
+   */
+  update?(fn: (current: AnalysisRecord[]) => AnalysisRecord[]): AnalysisRecord[];
 }
 
 export interface HistoryStore {
@@ -75,7 +80,17 @@ export function createHistoryStore(
         id: `THR-${analysis.timestamp.slice(0, 10).replace(/-/g, "")}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`,
         input: input.length > MAX_INPUT_CHARS ? input.slice(0, MAX_INPUT_CHARS) + "…" : input,
       };
-      write([record, ...list()].slice(0, max));
+      const add = (current: AnalysisRecord[]) => [record, ...current].slice(0, max);
+      if (backend.update) {
+        try {
+          cache = backend.update(add);
+          notify();
+          return record;
+        } catch {
+          /* fall through to the in-memory path */
+        }
+      }
+      write(add(list()));
       return record;
     },
     get: (id) => (id ? list().find((r) => r.id === id) : undefined),
