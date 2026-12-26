@@ -5,8 +5,7 @@
  */
 import { useMemo, useState } from "react";
 import { motion } from "framer-motion";
-import { Link } from "wouter";
-import { Search, Download, ChevronLeft, ChevronRight, CheckCircle2, XCircle, AlertTriangle, ScanSearch } from "lucide-react";
+import { Search, Download, ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -14,6 +13,9 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
 import AuditLogsDetailPanel, { downloadFile } from "@/components/AuditLogsDetailPanel";
+import { riskStyle } from "@/lib/riskStyle";
+import { DecisionPill } from "@/components/verdict/DecisionPill";
+import { EmptyState } from "@/components/EmptyState";
 import { serverLabel, useAnalysisHistory, type AnalysisRecord } from "@/lib/analysisHistory";
 
 const ITEMS_PER_PAGE = 10;
@@ -125,14 +127,9 @@ export default function AuditLogsPage() {
       <Card className="bg-card/60 border-border/50">
         <CardContent className="p-0">
           {history.length === 0 ? (
-            <div className="p-10 text-center">
-              <p className="text-sm text-muted-foreground mb-4">No analyses recorded yet.</p>
-              <Link href="/analyze">
-                <Button className="bg-teal text-background hover:bg-teal/90">
-                  <ScanSearch size={16} className="mr-2" /> Analyze an interaction
-                </Button>
-              </Link>
-            </div>
+            <EmptyState title="No analyses recorded yet" message="Every interaction you analyze is logged here, with filters and CSV/JSON export." />
+          ) : filteredLogs.length === 0 ? (
+            <EmptyState title="No events match these filters" message="Clear the search or filters to see all events." actionLabel="Analyze an interaction" />
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -148,16 +145,10 @@ export default function AuditLogsPage() {
                 </thead>
                 <tbody>
                   {paginatedLogs.map((log) => (
-                    <tr key={log.id} onClick={() => setSelected(log)} className="border-b border-border/30 hover:bg-accent/20 transition-colors cursor-pointer">
+                    <tr key={log.id} tabIndex={0} onClick={() => setSelected(log)} onKeyDown={(e) => e.key === "Enter" && setSelected(log)} className="border-b border-border/30 hover:bg-accent/20 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal/50">
                       <td className="px-4 py-3 font-mono text-xs text-muted-foreground whitespace-nowrap">{new Date(log.timestamp).toLocaleString()}</td>
                       <td className="px-4 py-3">
-                        {log.decision === "allowed" ? (
-                          <span className="flex items-center gap-1.5 text-xs font-medium text-teal"><CheckCircle2 size={14} /> Allowed</span>
-                        ) : log.decision === "blocked" ? (
-                          <span className="flex items-center gap-1.5 text-xs font-medium text-crimson"><XCircle size={14} /> Blocked</span>
-                        ) : (
-                          <span className="flex items-center gap-1.5 text-xs font-medium text-amber"><AlertTriangle size={14} /> Warning</span>
-                        )}
+                        <span className="whitespace-nowrap"><DecisionPill decision={log.decision} /></span>
                       </td>
                       <td className="px-4 py-3 text-xs">
                         {log.status !== "SAFE" ? (
@@ -167,17 +158,7 @@ export default function AuditLogsPage() {
                         )}
                       </td>
                       <td className="px-4 py-3">
-                        <Badge
-                          className={`text-[10px] font-mono ${
-                            log.status === "HIGH RISK"
-                              ? "bg-crimson/20 text-crimson border-crimson/30"
-                              : log.status === "MEDIUM RISK"
-                                ? "bg-amber/20 text-amber border-amber/30"
-                                : log.status === "LOW RISK"
-                                  ? "bg-yellow-500/20 text-yellow-500 border-yellow-500/30"
-                                  : "bg-teal/20 text-teal border-teal/30"
-                          }`}
-                        >
+                        <Badge className={`text-[10px] font-mono bg-transparent ${riskStyle(log.status).ring} ${riskStyle(log.status).text}`} variant="outline">
                           {log.riskScore}
                         </Badge>
                       </td>

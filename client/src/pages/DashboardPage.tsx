@@ -12,11 +12,7 @@ import {
   Ban,
   Server,
   Activity,
-  AlertTriangle,
-  CheckCircle2,
-  XCircle,
   Zap,
-  ScanSearch,
   Trash2,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -24,7 +20,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
 import { clearHistory, serverLabel, useAnalysisHistory, type AnalysisRecord } from "@/lib/analysisHistory";
+import type { RiskStatus } from "../threatEngine";
 import { DETECTOR_COUNT } from "../threatEngine";
+import { computeDashboardStats } from "@/lib/dashboardStats";
+import { riskStyle } from "@/lib/riskStyle";
+import { DecisionPill } from "@/components/verdict/DecisionPill";
+import { EmptyState } from "@/components/EmptyState";
 
 const fadeUp = {
   initial: { opacity: 0, y: 12 },
@@ -32,14 +33,11 @@ const fadeUp = {
   transition: { duration: 0.3 },
 };
 
-const PIE_COLORS = ["#EF4444", "#F59E0B", "#00D4AA", "#F97316", "#94A3B8", "#EAB308"];
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 function StatCard({ icon: Icon, value, sub, color }: { icon: React.ElementType; value: string | number; sub: string; color: string }) {
   return (
     <motion.div {...fadeUp}>
       <Card className="bg-card/60 border-border/50 hover:border-teal/20 transition-all duration-300">
-        <CardContent className="p-4">
+        <CardContent className="p-5">
           <div className={`w-8 h-8 rounded-lg flex items-center justify-center mb-2 ${color}`}>
             <Icon size={16} className="text-white" />
           </div>
@@ -51,7 +49,7 @@ function StatCard({ icon: Icon, value, sub, color }: { icon: React.ElementType; 
   );
 }
 
-function TrustScoreGauge({ score }: { score: number }) {
+function TrustScoreGauge({ score, band }: { score: number; band: RiskStatus }) {
   const circumference = 2 * Math.PI * 40;
   return (
     <div className="relative w-28 h-28 shrink-0">
@@ -62,7 +60,7 @@ function TrustScoreGauge({ score }: { score: number }) {
           cy="50"
           r="40"
           fill="none"
-          stroke={score > 80 ? "#00D4AA" : score > 50 ? "#F59E0B" : "#EF4444"}
+          stroke={riskStyle(band).stroke}
           strokeWidth="8"
           strokeLinecap="round"
           strokeDasharray={circumference}
@@ -79,13 +77,8 @@ function TrustScoreGauge({ score }: { score: number }) {
 }
 
 function riskBadgeClass(r: AnalysisRecord) {
-  return r.status === "HIGH RISK"
-    ? "border-crimson/30 text-crimson"
-    : r.status === "MEDIUM RISK"
-      ? "border-amber/30 text-amber"
-      : r.status === "LOW RISK"
-        ? "border-yellow-500/30 text-yellow-500"
-        : "border-teal/30 text-teal";
+  const { ring, text } = riskStyle(r.status);
+  return `${ring} ${text}`;
 }
 
 export default function DashboardPage() {
@@ -97,50 +90,8 @@ export default function DashboardPage() {
     return () => clearInterval(interval);
   }, []);
 
-  const stats = useMemo(() => {
-    const nextLocalHour = new Date(now);
-    nextLocalHour.setMinutes(60, 0, 0);
-    const since = nextLocalHour.getTime() - DAY_MS;
-    const today = history.filter((r) => Date.parse(r.timestamp) >= since);
-    const flagged = today.filter((r) => r.status !== "SAFE");
-
-    const timeline = Array.from({ length: 12 }, (_, i) => {
-      const start = since + i * 2 * 60 * 60 * 1000;
-      const inBucket = today.filter((r) => {
-        const t = Date.parse(r.timestamp);
-        return t >= start && t < start + 2 * 60 * 60 * 1000;
-      });
-      return {
-        time: new Date(start).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        threats: inBucket.filter((r) => r.status !== "SAFE").length,
-        blocked: inBucket.filter((r) => r.decision === "blocked").length,
-      };
-    });
-
-    const byCategory = new Map<string, number>();
-    history.filter((r) => r.status !== "SAFE").forEach((r) => byCategory.set(r.category, (byCategory.get(r.category) ?? 0) + 1));
-    const totalFlagged = [...byCategory.values()].reduce((a, b) => a + b, 0);
-    const distribution = [...byCategory.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .map(([name, count], i) => ({ name, value: count, pct: Math.round((count / totalFlagged) * 100), color: PIE_COLORS[i % PIE_COLORS.length] }));
-
-    const recent = history.slice(0, 10);
-    const avgRecentRisk = recent.length ? recent.reduce((a, r) => a + r.riskScore, 0) / recent.length : 0;
-    const riskLevel = !recent.length ? "—" : avgRecentRisk > 60 ? "High" : avgRecentRisk > 30 ? "Medium" : "Low";
-    const trust = history.length ? Math.round((history.filter((r) => r.decision === "allowed").length / history.length) * 100) : 100;
-
-    return {
-      threatsToday: flagged.length,
-      blockedToday: today.filter((r) => r.decision === "blocked").length,
-      allowedToday: today.filter((r) => r.decision === "allowed").length,
-      servers: new Set(history.map((r) => r.server).filter(Boolean)).size,
-      riskLevel,
-      timeline,
-      distribution,
-      trust,
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [history, Math.floor(now / (60 * 60 * 1000))]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const stats = useMemo(() => computeDashboardStats(history, now), [history, Math.floor(now / (60 * 60 * 1000))]);
 
   const lastScan = history[0] ? new Date(history[0].timestamp).toLocaleString() : "never";
 
@@ -164,16 +115,8 @@ export default function DashboardPage() {
 
       {history.length === 0 && (
         <Card className="bg-card/60 border-border/50 mb-5">
-          <CardContent className="p-6 flex flex-col md:flex-row items-center justify-between gap-4">
-            <div>
-              <p className="font-semibold text-foreground">No interactions analyzed yet</p>
-              <p className="text-sm text-muted-foreground">The dashboard fills in as you scan real MCP content — nothing here is pre-populated.</p>
-            </div>
-            <Link href="/analyze">
-              <Button className="bg-teal text-background hover:bg-teal/90">
-                <ScanSearch size={16} className="mr-2" /> Analyze an interaction
-              </Button>
-            </Link>
+          <CardContent className="p-0">
+            <EmptyState title="No interactions analyzed yet" message="The dashboard fills in as you scan real MCP content — nothing here is pre-populated." />
           </CardContent>
         </Card>
       )}
@@ -261,9 +204,9 @@ export default function DashboardPage() {
           </Card>
 
           <Card className="bg-card/60 border-border/50">
-            <CardContent className="p-4">
+            <CardContent className="p-5">
               <div className="flex items-center gap-5">
-                <TrustScoreGauge score={stats.trust} />
+                <TrustScoreGauge score={stats.trust} band={stats.trustBand} />
                 <div>
                   <p className="text-sm font-semibold text-foreground mb-1">Interaction Trust</p>
                   <p className="text-xs text-muted-foreground leading-relaxed">Share of all analyzed interactions that were allowed.</p>
@@ -285,20 +228,14 @@ export default function DashboardPage() {
             </CardHeader>
             <CardContent>
               {history.length === 0 ? (
-                <p className="text-xs text-muted-foreground py-8 text-center">Analyses you run will appear here.</p>
+                <p className="text-xs text-muted-foreground py-8 text-center">Analyses you run will appear here, newest first.</p>
               ) : (
                 <div className="space-y-1.5 max-h-[340px] overflow-y-auto">
                   {history.slice(0, 12).map((r) => (
                     <Link key={r.id} href={`/threat-report?id=${r.id}`}>
-                      <div className="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-accent/30 transition-colors cursor-pointer">
+                      <div tabIndex={0} className="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-accent/30 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/50">
                         <span className="text-[11px] font-mono text-muted-foreground w-[72px] shrink-0">{new Date(r.timestamp).toLocaleTimeString()}</span>
-                        {r.decision === "blocked" ? (
-                          <XCircle size={14} className="text-crimson shrink-0" />
-                        ) : r.decision === "warning" ? (
-                          <AlertTriangle size={14} className="text-amber shrink-0" />
-                        ) : (
-                          <CheckCircle2 size={14} className="text-teal shrink-0" />
-                        )}
+                        <span className="hidden shrink-0 sm:inline-flex"><DecisionPill decision={r.decision} /></span>
                         <div className="flex-1 min-w-0">
                           <p className="text-[11px] text-foreground truncate">
                             <span className="font-medium">{serverLabel(r.server)}</span>
