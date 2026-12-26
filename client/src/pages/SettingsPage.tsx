@@ -39,6 +39,7 @@ import {
   useSettings,
 } from "@/lib/settings";
 import { clearHistory, useAnalysisHistory } from "@/lib/analysisHistory";
+import { downloadFile, prepareExport } from "@/lib/historyExport";
 
 const tabs = [
   { id: "detection", label: "Detection", icon: Shield },
@@ -84,18 +85,13 @@ export default function SettingsPage() {
   );
 
   function exportHistory() {
-    if (!history.length) {
-      toast.error("Nothing to export yet — run a scan first.");
+    const result = prepareExport(history);
+    if (!result.ok) {
+      toast.error(result.message);
       return;
     }
-    const blob = new Blob([JSON.stringify(history, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `guardianmesh-scans-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toast.success(`Exported ${history.length} scan${history.length === 1 ? "" : "s"}.`);
+    downloadFile(result.filename, result.json);
+    toast.success(result.message);
   }
 
   function wipeHistory() {
