@@ -1,5 +1,5 @@
 /*
- * AttackReplayPage — step-by-step reconstruction of how the engine reached a verdict
+ * AttackReplayPage â€” step-by-step reconstruction of how the engine reached a verdict
  * The replay is built from a stored analysis record: its input, decoded layers, the
  * indicators that fired (with evidence), the risk calculation and the final decision.
  */
@@ -27,118 +27,36 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { getAnalysis, serverLabel, useAnalysisHistory, type AnalysisRecord } from "@/lib/analysisHistory";
+import { getAnalysis, serverLabel, useAnalysisHistory } from "@/lib/analysisHistory";
+import { buildReplaySteps, type StepIcon } from "@/lib/replaySteps";
+import { ScanVerdictCard } from "@/components/verdict/ScanVerdictCard";
 
-type StepStatus = "completed" | "alert" | "blocked";
-interface ReplayStep {
-  id: string;
-  label: string;
-  sub: string;
-  icon: React.ElementType;
-  color: string;
-  description: string;
-  status: StepStatus;
-}
-
-const TEAL = "#00D4AA";
-const AMBER = "#F59E0B";
-const RED = "#EF4444";
-
-function buildSteps(r: AnalysisRecord): ReplayStep[] {
-  const steps: ReplayStep[] = [
-    {
-      id: "input",
-      label: "Interaction Received",
-      sub: `${serverLabel(r.server)} · ${r.input.length} characters`,
-      icon: Inbox,
-      color: TEAL,
-      description: r.input.length > 220 ? r.input.slice(0, 220) + "…" : r.input,
-      status: "completed",
-    },
-    {
-      id: "normalize",
-      label: "Normalisation & Decoding",
-      sub: r.signals.some((s) => s.layer === "decoded") ? "Encoded payload unwrapped and re-scanned" : "Unicode folded, invisible characters stripped",
-      icon: Binary,
-      color: r.signals.some((s) => s.layer === "decoded") ? AMBER : TEAL,
-      description: "Text is NFKC-normalised, zero-width and tag characters are removed, leetspeak and spaced-out words are rejoined, and base64 / URL / hex / entity layers are decoded so every detector also sees the hidden content.",
-      status: r.signals.some((s) => s.layer === "decoded") ? "alert" : "completed",
-    },
-  ];
-
-  if (r.signals.length === 0) {
-    steps.push({
-      id: "detect-none",
-      label: "Threat Detection",
-      sub: "No detector produced an indicator",
-      icon: ScanSearch,
-      color: TEAL,
-      description: "Prompt-injection, exfiltration, command, SQL, XSS, traversal, secret, phishing, URL and supply-chain detectors all ran without a match.",
-      status: "completed",
-    });
-  } else {
-    r.signals.slice(0, 4).forEach((s, i) => {
-      const strong = s.severity >= 0.5;
-      steps.push({
-        id: `signal-${i}`,
-        label: s.name,
-        sub: `${s.category} · severity ${Math.round(s.severity * 100)}%${s.layer === "decoded" ? " · in decoded payload" : ""}`,
-        icon: ScanSearch,
-        color: strong ? RED : AMBER,
-        description: `Matched evidence: ${s.evidence}`,
-        status: "alert",
-      });
-    });
-    if (r.signals.length > 4) {
-      steps.push({
-        id: "signal-more",
-        label: `+${r.signals.length - 4} more indicators`,
-        sub: r.signals.slice(4).map((s) => s.name).join(", "),
-        icon: ShieldAlert,
-        color: AMBER,
-        description: "Lower-severity indicators that also contributed to the score.",
-        status: "alert",
-      });
-    }
-  }
-
-  steps.push({
-    id: "risk",
-    label: "Risk Engine",
-    sub: `Risk ${r.riskScore}/100 · ${r.status} · confidence ${r.confidence}%`,
-    icon: BarChart3,
-    color: r.status === "SAFE" ? TEAL : r.status === "HIGH RISK" ? RED : AMBER,
-    description: `Indicator severities${r.server ? `, adjusted for the ${r.server} context,` : ""} are combined with a noisy-OR: risk = 1 − Π(1 − severity). Independent evidence adds up but never exceeds 100.`,
-    status: r.status === "SAFE" ? "completed" : "alert",
-  });
-
-  steps.push({
-    id: "decision",
-    label: r.decision === "blocked" ? "BLOCKED" : r.decision === "warning" ? "HELD FOR REVIEW" : "ALLOWED",
-    sub: r.recommendation.split(". ")[0],
-    icon: r.decision === "blocked" ? ShieldX : r.decision === "warning" ? AlertTriangle : ShieldCheck,
-    color: r.decision === "blocked" ? RED : r.decision === "warning" ? AMBER : TEAL,
-    description: r.recommendation,
-    status: r.decision === "blocked" ? "blocked" : r.decision === "warning" ? "alert" : "completed",
-  });
-  return steps;
-}
+const STEP_ICONS: Record<StepIcon, React.ElementType> = {
+  input: Inbox,
+  decode: Binary,
+  detect: ScanSearch,
+  more: ShieldAlert,
+  risk: BarChart3,
+  blocked: ShieldX,
+  warning: AlertTriangle,
+  allowed: ShieldCheck,
+};
 
 function MeshNodeLayout({ count }: { count: number }) {
   const ys = Array.from({ length: count }, (_, i) => 20 + (i * 360) / Math.max(1, count - 1));
   return (
-    <svg viewBox="0 0 200 400" className="w-full h-full max-w-[260px] opacity-60">
+    <svg viewBox="0 0 200 400" className="h-full w-full max-w-[260px] text-teal opacity-60" aria-hidden="true">
       {ys.slice(0, -1).map((y, i) => (
-        <line key={`line-${i}`} x1="100" y1={y} x2="100" y2={ys[i + 1]} stroke={TEAL} strokeWidth="1" strokeDasharray="4 4" opacity="0.3" />
+        <line key={`line-${i}`} x1="100" y1={y} x2="100" y2={ys[i + 1]} stroke="currentColor" strokeWidth="1" strokeDasharray="4 4" opacity="0.3" />
       ))}
       {ys.map((y, i) => (
         <g key={i}>
-          <circle cx="100" cy={y} r="12" fill="none" stroke={TEAL} strokeWidth="1" opacity="0.3">
+          <circle cx="100" cy={y} r="12" fill="none" stroke="currentColor" strokeWidth="1" opacity="0.3">
             <animate attributeName="r" values="12;20;12" dur="3s" begin={`${i * 0.4}s`} repeatCount="indefinite" />
             <animate attributeName="opacity" values="0.3;0;0.3" dur="3s" begin={`${i * 0.4}s`} repeatCount="indefinite" />
           </circle>
-          <circle cx="100" cy={y} r="12" fill="none" stroke={TEAL} strokeWidth="1.5" opacity="0.6" />
-          <circle cx="100" cy={y} r="4" fill={TEAL} opacity="0.8" />
+          <circle cx="100" cy={y} r="12" fill="none" stroke="currentColor" strokeWidth="1.5" opacity="0.6" />
+          <circle cx="100" cy={y} r="4" fill="currentColor" opacity="0.8" />
         </g>
       ))}
     </svg>
@@ -151,7 +69,7 @@ export default function AttackReplayPage() {
   const [, setLocation] = useLocation();
   const requestedId = new URLSearchParams(search).get("id");
   const record = (requestedId ? getAnalysis(requestedId) : undefined) ?? history.find((r) => r.status !== "SAFE") ?? history[0];
-  const steps = useMemo(() => (record ? buildSteps(record) : []), [record]);
+  const steps = useMemo(() => (record ? buildReplaySteps(record, serverLabel(record.server)) : []), [record]);
 
   const [currentStep, setCurrentStep] = useState(-1);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -186,15 +104,23 @@ export default function AttackReplayPage() {
 
   if (!record) {
     return (
-      <div className="max-w-3xl mx-auto">
-        <Card className="bg-card/60 border-border/50">
-          <CardContent className="p-10 text-center">
-            <Radio size={40} className="mx-auto mb-4 text-teal" />
-            <h3 className="font-display text-xl font-bold text-foreground mb-2">Nothing to replay yet</h3>
-            <p className="text-muted-foreground mb-6">Replays are reconstructed from analyses you run, so there is no pre-recorded attack here.</p>
+      <div className="mx-auto max-w-6xl">
+        <header className="mb-6">
+          <h1 className="font-display text-2xl font-bold text-foreground">Attack replay</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Step through how a saved scan was evaluated, from the raw text to the final decision.
+          </p>
+        </header>
+        <Card className="border-border/50 bg-card/60">
+          <CardContent className="px-5 py-12 text-center">
+            <Radio size={32} className="mx-auto mb-3 text-muted-foreground/40" />
+            <p className="text-sm font-medium text-foreground">Nothing to replay yet</p>
+            <p className="mx-auto mt-1 max-w-sm text-xs text-muted-foreground">
+              Replays are rebuilt from scans you save on the Analyze page, so there is no pre-recorded attack here.
+            </p>
             <Link href="/analyze">
-              <Button className="bg-teal text-background hover:bg-teal/90">
-                <ScanSearch size={16} className="mr-2" /> Analyze an interaction
+              <Button className="mt-5 bg-teal text-background hover:bg-teal/90">
+                <ScanSearch size={15} className="mr-1.5" /> Analyze an interaction
               </Button>
             </Link>
           </CardContent>
@@ -204,20 +130,21 @@ export default function AttackReplayPage() {
   }
 
   const showFlow = currentStep >= 0;
-  const top = record.signals[0];
   const flagged = history.filter((r) => r.status !== "SAFE");
   const options = flagged.some((r) => r.id === record.id) ? flagged : [record, ...flagged];
 
   return (
-    <div className="max-w-5xl mx-auto">
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-        <div>
-          <h1 className="font-display text-2xl font-bold text-foreground">Attack Replay</h1>
-          <p className="text-sm text-muted-foreground mt-1">Step-by-step reconstruction of how {record.id} was evaluated</p>
+    <div className="mx-auto max-w-6xl">
+      <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="font-display text-2xl font-bold text-foreground">Attack replay</h1>
+          <p className="mt-1 break-words text-sm text-muted-foreground">
+            Step-by-step reconstruction of how <span className="font-mono text-xs">{record.id}</span> was evaluated
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Select value={record.id} onValueChange={(id) => setLocation(`/replay?id=${id}`)}>
-            <SelectTrigger className="w-64 bg-background/50 border-border/50">
+            <SelectTrigger aria-label="Choose a scan to replay" className="w-full border-border/50 bg-background/50 sm:w-64">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -243,169 +170,116 @@ export default function AttackReplayPage() {
             <RotateCcw size={16} className="mr-1" /> Reset
           </Button>
         </div>
-      </div>
+      </header>
 
-      <Card className="bg-card/60 border-border/50">
-        <CardContent className="p-6 md:p-10">
-          <AnimatePresence mode="wait">
-            {!showFlow ? (
-              <motion.div key="empty" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.3 }} className="flex flex-col lg:flex-row items-center gap-8">
-                <div className="w-full lg:w-1/2 h-[360px] relative flex items-center justify-center">
-                  <MeshNodeLayout count={steps.length} />
-                  <div className="absolute top-4 left-4 flex flex-col gap-2">
-                    <Badge variant="outline" className="text-[10px] border-teal/30 text-teal bg-teal/5">
-                      <Radio size={10} className="mr-1 animate-pulse" /> {steps.length} stages
-                    </Badge>
-                    <Badge variant="outline" className="text-[10px] border-crimson/30 text-crimson bg-crimson/5">
-                      <AlertTriangle size={10} className="mr-1" /> {record.signals.length} indicators
+      <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
+        <Card className="min-w-0 border-border/50 bg-card/60">
+          <CardContent className="p-5 md:p-8">
+            <AnimatePresence mode="wait">
+              {!showFlow ? (
+                <motion.div key="idle" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.3 }} className="flex flex-col items-center gap-5 text-center">
+                  <div className="relative flex h-[260px] w-full items-center justify-center">
+                    <MeshNodeLayout count={steps.length} />
+                    <Badge variant="outline" className="absolute left-2 top-2 border-teal/30 bg-teal/5 text-[10px] text-teal">
+                      <Radio size={10} className="mr-1" /> {steps.length} stages
                     </Badge>
                   </div>
-                </div>
-
-                <div className="w-full lg:w-1/2 space-y-4">
-                  <div className="flex items-center gap-3 mb-2">
-                    <div className="w-10 h-10 rounded-xl bg-crimson/10 flex items-center justify-center">
-                      <ShieldAlert size={20} className="text-crimson" />
-                    </div>
-                    <div>
-                      <p className="text-sm font-semibold text-foreground">{record.status}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {new Date(record.timestamp).toLocaleString()} — {serverLabel(record.server)}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="space-y-3">
-                    {[
-                      { label: "Category", value: record.category },
-                      { label: "Strongest indicator", value: top?.name ?? "—" },
-                      { label: "Risk score", value: `${record.riskScore}/100` },
-                      { label: "Confidence", value: `${record.confidence}%` },
-                      { label: "Decision", value: record.decision.toUpperCase() },
-                    ].map((item) => (
-                      <div key={item.label} className="flex items-center justify-between gap-3 py-1.5 border-b border-border/30">
-                        <span className="text-xs text-muted-foreground">{item.label}</span>
-                        <span className="text-xs font-mono font-medium text-foreground text-right">{item.value}</span>
-                      </div>
-                    ))}
-                  </div>
-                  <p className="text-xs text-foreground/80 leading-relaxed pt-3 border-t border-border/50">{record.explanation}</p>
-                  <div className="flex gap-2">
-                    <Button onClick={playReplay} size="sm" className="bg-teal text-background hover:bg-teal/90">
-                      <Play size={14} className="mr-2" /> Replay
-                    </Button>
-                    <Link href={`/threat-report?id=${record.id}`}>
-                      <Button size="sm" variant="outline" className="border-border/50">
-                        <FileText size={14} className="mr-2" /> Full report
-                      </Button>
-                    </Link>
-                  </div>
-                </div>
-              </motion.div>
-            ) : (
-              <motion.div key="replay" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="flex flex-col items-center">
-                {steps.map((step, i) => {
-                  const isVisible = currentStep >= i;
-                  const isActive = currentStep === i;
-                  const Icon = step.icon;
-                  const danger = step.status !== "completed";
-                  return (
-                    <div key={step.id} className="flex flex-col items-center w-full">
-                      <AnimatePresence>
-                        {isVisible && (
-                          <motion.div
-                            initial={{ opacity: 0, scale: 0.85, y: 16 }}
-                            animate={{ opacity: 1, scale: 1, y: 0 }}
-                            transition={{ duration: 0.4, ease: [0.23, 1, 0.32, 1] }}
-                            className={`w-full max-w-lg p-4 rounded-xl border transition-all duration-500 ${danger ? "bg-crimson/5 border-crimson/20" : "bg-teal/5 border-teal/20"} ${isActive ? "ring-1 ring-teal/30" : ""}`}
-                            style={isActive ? { boxShadow: `0 0 40px ${step.color}20` } : {}}
-                          >
-                            <div className="flex items-center gap-4">
-                              <div className="w-12 h-12 rounded-xl flex items-center justify-center shrink-0" style={{ backgroundColor: `${step.color}15` }}>
-                                <Icon size={22} style={{ color: step.color }} />
-                              </div>
-                              <div className="flex-1 min-w-0">
-                                <div className="flex items-center gap-2 mb-0.5">
-                                  <h3 className="font-display font-semibold text-sm text-foreground">{step.label}</h3>
-                                  {step.status === "alert" && <AlertTriangle size={14} className="text-crimson" />}
-                                  {step.status === "blocked" && <ShieldX size={14} className="text-crimson" />}
-                                  {step.status === "completed" && <CheckCircle2 size={14} className="text-teal" />}
+                  <p className="max-w-md text-xs leading-relaxed text-foreground/80">{record.explanation}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {new Date(record.timestamp).toLocaleString()} · {serverLabel(record.server)}
+                  </p>
+                  <Button onClick={playReplay} size="sm" className="bg-teal text-background hover:bg-teal/90">
+                    <Play size={14} className="mr-2" /> Replay
+                  </Button>
+                </motion.div>
+              ) : (
+                <motion.div key="replay" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="flex flex-col items-center" aria-live="polite">
+                  {steps.map((step, i) => {
+                    const isVisible = currentStep >= i;
+                    const isActive = currentStep === i;
+                    const Icon = STEP_ICONS[step.icon];
+                    const StatusIcon = step.status === "blocked" ? ShieldX : step.status === "alert" ? AlertTriangle : CheckCircle2;
+                    return (
+                      <div key={step.id} className="flex w-full flex-col items-center">
+                        <AnimatePresence>
+                          {isVisible && (
+                            <motion.div
+                              initial={{ opacity: 0, scale: 0.85, y: 16 }}
+                              animate={{ opacity: 1, scale: 1, y: 0 }}
+                              transition={{ duration: 0.4, ease: [0.23, 1, 0.32, 1] }}
+                              className="w-full max-w-lg rounded-xl border p-4 transition-all duration-500"
+                              style={{
+                                borderColor: `${step.stroke}${isActive ? "66" : "33"}`,
+                                backgroundColor: `${step.stroke}0D`,
+                                boxShadow: isActive ? `0 0 40px ${step.stroke}20` : undefined,
+                              }}
+                            >
+                              <div className="flex items-center gap-4">
+                                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl" style={{ backgroundColor: `${step.stroke}22` }}>
+                                  <Icon size={22} style={{ color: step.stroke }} />
                                 </div>
-                                <p className="text-xs text-muted-foreground font-mono truncate">{step.sub}</p>
+                                <div className="min-w-0 flex-1">
+                                  <div className="mb-0.5 flex items-center gap-2">
+                                    <h3 className="font-display text-sm font-semibold text-foreground">{step.label}</h3>
+                                    <StatusIcon size={14} style={{ color: step.stroke }} aria-hidden="true" />
+                                  </div>
+                                  <p className="truncate font-mono text-xs text-muted-foreground">{step.sub}</p>
+                                </div>
                               </div>
-                            </div>
-                            <AnimatePresence>
-                              {isActive && (
-                                <motion.p
-                                  initial={{ opacity: 0, height: 0 }}
-                                  animate={{ opacity: 1, height: "auto" }}
-                                  exit={{ opacity: 0, height: 0 }}
-                                  transition={{ duration: 0.3, delay: 0.15 }}
-                                  className="text-xs text-muted-foreground mt-3 pt-2 border-t border-border/30 break-words"
-                                >
-                                  {step.description}
-                                </motion.p>
-                              )}
-                            </AnimatePresence>
-                          </motion.div>
+                              <AnimatePresence>
+                                {isActive && (
+                                  <motion.p
+                                    initial={{ opacity: 0, height: 0 }}
+                                    animate={{ opacity: 1, height: "auto" }}
+                                    exit={{ opacity: 0, height: 0 }}
+                                    transition={{ duration: 0.3, delay: 0.15 }}
+                                    className="mt-3 break-words border-t border-border/30 pt-2 text-xs text-muted-foreground"
+                                  >
+                                    {step.description}
+                                  </motion.p>
+                                )}
+                              </AnimatePresence>
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
+                        {i < steps.length - 1 && (
+                          <div className="flex items-center justify-center py-1.5">
+                            <div className="h-6 w-px" style={{ backgroundColor: currentStep >= i ? `${step.stroke}66` : undefined }} />
+                          </div>
                         )}
-                      </AnimatePresence>
-                      {i < steps.length - 1 && (
-                        <div className="flex items-center justify-center py-1.5">
-                          <div className={`w-px h-6 ${currentStep >= i ? (danger ? "bg-crimson/40" : "bg-teal/40") : "bg-muted/50"}`} />
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </motion.div>
-            )}
-          </AnimatePresence>
+                      </div>
+                    );
+                  })}
+                </motion.div>
+              )}
+            </AnimatePresence>
 
-          {showFlow && (
-            <div className="mt-8 pt-6 border-t border-border/50 flex items-center justify-between">
-              <span className="text-xs text-muted-foreground font-mono">
-                Step {currentStep + 1} of {steps.length}
-              </span>
-              <div className="flex gap-1">
-                {steps.map((_, i) => (
-                  <div key={i} className={`h-1.5 rounded-full transition-all duration-300 ${currentStep >= i ? "w-6 bg-teal" : "w-3 bg-muted"}`} />
-                ))}
-              </div>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      <div className="mt-6 grid md:grid-cols-2 gap-4">
-        <Card className="bg-card/60 border-border/50">
-          <CardContent className="p-5">
-            <div className="flex items-center gap-2 mb-3">
-              <ShieldAlert size={16} className="text-crimson" />
-              <h4 className="text-sm font-semibold text-foreground">Indicators</h4>
-            </div>
-            {record.signals.length === 0 ? (
-              <p className="text-xs text-muted-foreground">None.</p>
-            ) : (
-              <div className="space-y-2">
-                {record.signals.map((s) => (
-                  <div key={s.id} className="flex justify-between gap-3 text-xs">
-                    <span className="text-foreground">{s.name}</span>
-                    <span className="font-mono text-muted-foreground">{Math.round(s.severity * 100)}%</span>
-                  </div>
-                ))}
+            {showFlow && (
+              <div className="mt-8 flex items-center justify-between border-t border-border/50 pt-6">
+                <span className="font-mono text-xs text-muted-foreground">
+                  Step {currentStep + 1} of {steps.length}
+                </span>
+                <div className="flex gap-1" aria-hidden="true">
+                  {steps.map((_, i) => (
+                    <div key={i} className={`h-1.5 rounded-full transition-all duration-300 ${currentStep >= i ? "w-6 bg-teal" : "w-3 bg-muted"}`} />
+                  ))}
+                </div>
               </div>
             )}
           </CardContent>
         </Card>
-        <Card className="bg-card/60 border-border/50">
-          <CardContent className="p-5">
-            <div className="flex items-center gap-2 mb-3">
-              <Shield size={16} className="text-teal" />
-              <h4 className="text-sm font-semibold text-foreground">Recommended Response</h4>
+
+        <div className="space-y-3 lg:sticky lg:top-6 lg:self-start">
+          <ScanVerdictCard record={record}>
+            <div className="mt-4">
+              <Link href={`/threat-report?id=${record.id}`}>
+                <Button variant="outline" className="w-full border-border/50">
+                  <FileText size={15} className="mr-1.5" /> Full report
+                </Button>
+              </Link>
             </div>
-            <p className="text-xs text-foreground leading-relaxed">{record.recommendation}</p>
-          </CardContent>
-        </Card>
+          </ScanVerdictCard>
+        </div>
       </div>
     </div>
   );

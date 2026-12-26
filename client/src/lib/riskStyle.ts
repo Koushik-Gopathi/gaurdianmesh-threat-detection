@@ -35,3 +35,9 @@ const DECISION_STYLES: Record<Decision, { label: string; cls: string }> = {
 export function decisionStyle(decision: Decision) {
   return DECISION_STYLES[decision];
 }
+
+/** Raw colour for a decision (icons, glows). Borrowed from the risk bands so they cannot drift. */
+export function decisionStroke(decision: Decision): string {
+  const band: RiskStatus = decision === "blocked" ? "HIGH RISK" : decision === "warning" ? "MEDIUM RISK" : "SAFE";
+  return BAND_STYLES[band].stroke;
+}

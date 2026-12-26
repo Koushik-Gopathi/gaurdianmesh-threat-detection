@@ -7,9 +7,12 @@ type Signal = ThreatAnalysis["signals"][number];
 export function IndicatorRow({
   signal,
   onHover,
+  showEvidence = false,
 }: {
   signal: Signal;
   onHover?: (id: string | null) => void;
+  /** Also print the matched excerpt (used where the text itself is not highlighted alongside). */
+  showEvidence?: boolean;
 }) {
   return (
     <li
@@ -31,6 +34,9 @@ export function IndicatorRow({
           </Badge>
         )}
       </div>
+      {showEvidence && signal.evidence && (
+        <p className="mt-1.5 break-all font-mono text-[11px] text-muted-foreground">{signal.evidence}</p>
+      )}
     </li>
   );
 }

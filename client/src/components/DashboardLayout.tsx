@@ -2,7 +2,7 @@
  * DashboardLayout — Persistent sidebar + top navbar for app pages
  * Design: Obsidian Command SOC aesthetic
  * Sidebar: collapsed 64px / expanded 240px, glassmorphic on dark
- * Navbar: search, notifications, profile, theme toggle
+ * Navbar: search, notifications, theme toggle
  */
 import { useState, ReactNode } from "react";
 import { Link, useLocation } from "wouter";
@@ -15,7 +15,6 @@ import {
   FileText,
   ShieldAlert,
   Settings,
-  Bell,
   Search,
   ChevronLeft,
   ChevronRight,
@@ -66,7 +65,7 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
       >
         {/* Logo area */}
         <div className={`flex items-center ${expanded ? "px-4" : "px-3 justify-center"} h-16 border-b border-border`}>
-          <Link href="/" className="flex items-center gap-3 shrink-0">
+          <Link href="/" className="flex items-center gap-3 shrink-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/50">
             <Logo size={30} className="text-teal" />
             {expanded && (
               <span className="font-display font-bold text-lg tracking-tight whitespace-nowrap text-foreground">
@@ -86,6 +85,7 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
                 key={item.path}
                 href={item.path}
                 onClick={() => setMobileOpen(false)}
+                className="block rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/50"
               >
                 <motion.div
                   initial={false}
@@ -129,7 +129,8 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
         <div className="hidden lg:flex items-center justify-center pb-4">
           <button
             onClick={() => setExpanded(!expanded)}
-            className="p-2 rounded-lg hover:bg-accent/50 text-muted-foreground hover:text-foreground transition-colors"
+            className="p-2 rounded-lg hover:bg-accent/50 text-muted-foreground hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/50"
+            aria-label={expanded ? "Collapse sidebar" : "Expand sidebar"}
           >
             {expanded ? <ChevronLeft size={18} /> : <ChevronRight size={18} />}
           </button>
@@ -139,7 +140,8 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
         <div className="lg:hidden flex items-center justify-center pb-4">
           <button
             onClick={() => setMobileOpen(false)}
-            className="p-2 rounded-lg hover:bg-accent/50 text-muted-foreground"
+            className="p-2 rounded-lg hover:bg-accent/50 text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/50"
+            aria-label="Close menu"
           >
             <X size={20} />
           </button>
@@ -154,7 +156,8 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
             {/* Mobile menu toggle */}
             <button
               onClick={() => setMobileOpen(true)}
-              className="lg:hidden p-2 rounded-lg hover:bg-accent/50 text-muted-foreground"
+              className="lg:hidden p-2 rounded-lg hover:bg-accent/50 text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/50"
+              aria-label="Open menu"
             >
               <Shield size={20} />
             </button>
@@ -173,24 +176,14 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Notifications */}
-            <button className="relative p-2 rounded-lg hover:bg-accent/50 text-muted-foreground hover:text-foreground transition-colors">
-              <Bell size={18} />
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-crimson animate-pulse" />
-            </button>
             {/* Theme toggle */}
             <button
               onClick={toggleTheme}
-              className="p-2 rounded-lg hover:bg-accent/50 text-muted-foreground hover:text-foreground transition-colors"
+              className="p-2 rounded-lg hover:bg-accent/50 text-muted-foreground hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/50"
+              aria-label="Toggle theme"
             >
               {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
             </button>
-            {/* Profile */}
-            <div className="flex items-center gap-2 ml-2 pl-3 border-l border-border">
-              <div className="w-8 h-8 rounded-full bg-teal/20 flex items-center justify-center text-teal font-semibold text-sm">
-                GM
-              </div>
-            </div>
           </div>
         </header>
 
