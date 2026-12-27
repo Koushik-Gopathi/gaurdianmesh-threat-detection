@@ -29,6 +29,7 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { getAnalysis, serverLabel, useAnalysisHistory } from "@/lib/analysisHistory";
 import { buildReplaySteps, type StepIcon } from "@/lib/replaySteps";
+import { EmptyState } from "@/components/EmptyState";
 import { ScanVerdictCard } from "@/components/verdict/ScanVerdictCard";
 
 const STEP_ICONS: Record<StepIcon, React.ElementType> = {
@@ -112,17 +113,12 @@ export default function AttackReplayPage() {
           </p>
         </header>
         <Card className="border-border/50 bg-card/60">
-          <CardContent className="px-5 py-12 text-center">
-            <Radio size={32} className="mx-auto mb-3 text-muted-foreground/40" />
-            <p className="text-sm font-medium text-foreground">Nothing to replay yet</p>
-            <p className="mx-auto mt-1 max-w-sm text-xs text-muted-foreground">
-              Replays are rebuilt from scans you save on the Analyze page, so there is no pre-recorded attack here.
-            </p>
-            <Link href="/analyze">
-              <Button className="mt-5 bg-teal text-background hover:bg-teal/90">
-                <ScanSearch size={15} className="mr-1.5" /> Analyze an interaction
-              </Button>
-            </Link>
+          <CardContent className="p-0">
+            <EmptyState
+              icon={Radio}
+              title="Nothing to replay yet"
+              message="Replays are rebuilt from scans you save on the Analyze page, so there is no pre-recorded attack here."
+            />
           </CardContent>
         </Card>
       </div>
