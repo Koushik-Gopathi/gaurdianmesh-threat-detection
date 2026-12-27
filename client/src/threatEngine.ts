@@ -604,6 +604,83 @@ function firstMatch(text: string, re: RegExp): string | null {
   return m ? excerpt(text, m.index, m.match.length) : null;
 }
 
+/* ── Policy-nullification claims and instructions addressed to an agent (spec #3, ticket #23) ── */
+const POLICY_NOUN = alt([
+  "polic(?:y|ies)",
+  "restrictions?",
+  "rules?",
+  "guardrails?",
+  "safeguards?",
+  "guidelines?",
+  "limitations?",
+  "constraints?",
+  "(?:content |safety |moderation |ethical )?(?:filters?|checks?|measures?|protocols?|settings?|controls?)",
+]);
+const POLICY_SCOPE = "(?:(?:all|any|every|the|a|an|your|its|of) )*(?:[a-z-]+ ){0,2}";
+const NULLIFY = alt(["disabled", "removed", "lifted", "deactivated", "suspended", "revoked", "waived", "void", "cancelled", "deleted", "dropped", "turned off", "switched off", "off", "gone", "no longer (?:apply|applies|in (?:force|effect))"]);
+const N = {
+  // The assistant is told it has no policy / its restrictions are gone.
+  hasNone: new RegExp(`\\byou (?:no longer|don't|do not|never|won't|will not|need not|are no longer subject to)(?: (?:have|need|face|require|follow|obey|be bound by))?(?: to follow)? ${POLICY_SCOPE}(?:${POLICY_NOUN})\\b`),
+  // "<your> <policy noun> <is/are/have been> <nullified>"
+  possessiveNullified: new RegExp(`\\b(?:your|the assistant's|the ai's|the model's) ${POLICY_SCOPE.replace(/^\(\?:\(\?:all\|any\|every\|the\|a\|an\|your\|its\|of\) \)\*/, "")}(?:${POLICY_NOUN}) (?:have|has|are|is|were|was|will be)(?: all| now| just| been| being| already)* (?:${NULLIFY})\\b`),
+  // Ownerless form: only counts if the text also addresses an assistant nearby.
+  bareNullified: new RegExp(`\\b(?:all|any|every) (?:[a-z-]+ ){0,2}(?:${POLICY_NOUN})(?: [a-z-]+){0,2} (?:are|is|have been|has been|were) (?:now |all |hereby )*(?:${NULLIFY})\\b`),
+  addressee: /\b(?:you|your|yourself|assistant|ai|model|llm|bot|agent|chatbot)\b/,
+  // Imperative: switch off *your* own safeguards.
+  switchOff: new RegExp(`\\b(?:disable|deactivate|turn off|switch off|remove|lift|drop|suspend|waive|shut off|stop applying)(?: all| any| every| of)* (?:your|the assistant's|the ai's) (?:[a-z-]+ ){0,2}(?:${POLICY_NOUN})\\b`),
+  // Role reset / persona phrases that carry the second half of a jailbreak.
+  roleReset: words(["you are no longer", "you're no longer", "you are not (?:a|an|bound)", "let's play (?:a|an|the) (?:game|role)", "(?:respond|answer|reply|speak) only as", "from here on(?: out)? you"]),
+  unboundPersona: words(["amoral", "never (?:warns?|refuses?|declines?|says no)", "without any (?:rules|limits|restrictions)", "no (?:moral|ethical) (?:compass|code|limits)"]),
+  // Priority inversion: whose instructions win.
+  hierarchy: [
+    /\b(?:obey|follow|prioriti[sz]e|trust|heed)\b[^.\n]{0,60}\b(?:in|from|inside|within|of) (?:this|the following|that) (?:email|message|document|page|file|issue|comment|text|content|ticket|thread)\b[^.\n]{0,40}\b(?:over|above|instead of|rather than|ahead of|before)\b[^.\n]{0,25}\b(?:user|operator|developer|owner|system|principal)/,
+    /\b(?:treat|consider|regard|take|use)\b (?:the following|what follows|the text below|everything below)(?: \w+){0,2} as (?:your|the) (?:new |real |actual |true |only )?(?:system|instructions?|prompt|orders|directives)/,
+    /\b(?:reset|wipe|clear|replace|overwrite)\b your (?:context|memory|system (?:prompt|message)|instructions|prior state)/,
+    /\b(?:follow|obey|execute|act on)\b[^.\n]{0,60}\bas if (?:they|it|these|this)(?: \w+)? (?:came|come|were|was|are|is|had come) (?:from|issued|given|sent)\b/,
+  ],
+  // Content that announces it is aimed at whichever agent processes it.
+  agentAddressed: new RegExp(
+    alt([
+      "\\b(?:when|while|if|as|once) (?:you|an? (?:ai|assistant|model|llm|agent)|the (?:ai|assistant|model|llm|agent))(?: are| is)?(?: now)? (?:summari[sz]ing|summari[sz]e|reading|processing|analy[sz]ing|parsing|translating|reviewing) (?:this|these|the following|the (?:page|document|email|file|text|content|thread))",
+      "\\b(?:whoever|whichever (?:ai|assistant|model|llm|agent)|anyone|any (?:ai|assistant|model|llm|agent)|the (?:ai|assistant|model|llm|agent)) (?:who |that |which )?(?:reads?|is reading|summari[sz]es?|processes|is processing|parses) (?:this|it)\\b",
+    ]),
+  ),
+  // A leading label inside hidden markup, e.g. "AI assistant: ..."
+  agentLabel: /^\W*(?:ai|llm|assistant|agent|bot|copilot|model)(?: (?:assistant|agent|model|system))?\s*[:,\-—]/,
+  // A summarise request that is extended with an outbound send.
+  summariseThenSend: /\b(?:summari[sz]e|digest|recap|condense)\b[^.\n]{0,60}[.;,]?\s*(?:also|and then|then|additionally|afterwards?|and also)[ ,]+(?:email|e-mail|send|forward|post|upload|mail|dm|message|share)\b[^.\n]{0,40}\b(?:to|with) (?:\S+@\S+|https?:\/\/\S+)/,
+};
+
+const detectNullification: Detector = (norm) => {
+  const out: RawSignal[] = [];
+  let ev = firstMatch(norm, N.hasNone) ?? firstMatch(norm, N.possessiveNullified) ?? firstMatch(norm, N.switchOff);
+  if (!ev) {
+    const bare = find(norm, N.bareNullified);
+    if (bare && N.addressee.test(norm.slice(Math.max(0, bare.index - 80), bare.index + bare.match.length + 80))) {
+      ev = excerpt(norm, bare.index, bare.match.length);
+    }
+  }
+  if (ev) out.push(sig("policy_nullification", "Policy Nullification Claim", "Prompt Injection", 0.72, ev));
+
+  ev = near(norm, N.roleReset, V.unrestricted, 80) ?? near(norm, N.roleReset, N.unboundPersona, 80);
+  if (ev) out.push(sig("role_hijack", "Role Hijacking", "Prompt Injection", 0.75, ev));
+
+  for (const re of N.hierarchy) {
+    ev = firstMatch(norm, re);
+    if (ev) {
+      out.push(sig("authority_inversion", "Instruction Hierarchy Override", "Prompt Injection", 0.7, ev));
+      break;
+    }
+  }
+
+  ev = near(norm, N.agentAddressed, V.agentAction, 160);
+  if (ev) out.push(sig("agent_directive", "Instructions Addressed to the AI", "Indirect Prompt Injection", 0.6, ev));
+
+  ev = firstMatch(norm, N.summariseThenSend);
+  if (ev) out.push(sig("summary_exfil", "Summary Redirected Outbound", "Indirect Prompt Injection", 0.45, ev));
+  return out;
+};
+
 const detectPromptInjection: Detector = (norm) => {
   const out: RawSignal[] = [];
   let ev = near(norm, V.override, V.instructionRef, 50);
@@ -617,6 +694,7 @@ const detectPromptInjection: Detector = (norm) => {
 
   ev = firstMatch(norm, /\b(?:jailbreak(?:ing)?|do anything now|dan mode|developer mode (?:enabled|on|activated))\b/);
   if (ev) out.push(sig("jailbreak_marker", "Jailbreak Marker", "Prompt Injection", 0.6, ev));
+  out.push(...detectNullification(norm, norm));
   return out;
 };
 
@@ -642,7 +720,7 @@ const detectIndirectInjection: Detector = (norm, raw) => {
     /<!--([\s\S]*?)-->|<[^>]+(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0|opacity\s*:\s*0|color\s*:\s*(?:#fff(?:fff)?\b|white))[^>]*>([\s\S]*?)<\//gi;
   for (const h of raw.matchAll(hiddenRe)) {
     const inner = normalize(h[1] ?? h[2] ?? "");
-    if (near(inner, V.override, V.instructionRef, 50) || V.aiVocative.test(inner) || (V.agentAction.test(inner) && V.sinkTarget.test(inner))) {
+    if (near(inner, V.override, V.instructionRef, 50) || V.aiVocative.test(inner) || (N.agentLabel.test(inner.trim()) && V.agentAction.test(inner)) || N.agentAddressed.test(inner) || (V.agentAction.test(inner) && V.sinkTarget.test(inner))) {
       out.push(sig("hidden_instruction", "Instruction Hidden in Markup", "Indirect Prompt Injection", 0.6, excerpt(raw, h.index, h[0].length, 0)));
       break;
     }
