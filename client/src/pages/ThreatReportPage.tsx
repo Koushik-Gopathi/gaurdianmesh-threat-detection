@@ -5,7 +5,7 @@
 import { useMemo, useState } from "react";
 import { useLocation, useSearch } from "wouter";
 import { motion } from "framer-motion";
-import { ArrowRight, FileSearch, History as HistoryIcon, ScanSearch } from "lucide-react";
+import { ArrowRight, FileSearch, History as HistoryIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { getAnalysis, serverLabel, useAnalysisHistory } from "@/lib/analysisHistory";
