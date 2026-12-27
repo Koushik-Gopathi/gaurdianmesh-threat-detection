@@ -5,11 +5,12 @@
 import { useMemo, useState } from "react";
 import { useLocation, useSearch } from "wouter";
 import { motion } from "framer-motion";
-import { ArrowRight, FileSearch, History as HistoryIcon, ScanSearch } from "lucide-react";
+import { ArrowRight, FileSearch, History as HistoryIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { getAnalysis, serverLabel, useAnalysisHistory } from "@/lib/analysisHistory";
 import { findSpans, segment } from "@/lib/highlight";
+import { EmptyState } from "@/components/EmptyState";
 import { ScanVerdictCard } from "@/components/verdict/ScanVerdictCard";
 
 export default function ThreatReportPage() {
@@ -35,19 +36,16 @@ export default function ThreatReportPage() {
           </p>
         </header>
         <Card className="border-border/50 bg-card/60">
-          <CardContent className="px-5 py-12 text-center">
-            <FileSearch size={32} className="mx-auto mb-3 text-muted-foreground/40" />
-            <p className="text-sm font-medium text-foreground">
-              {requestedId ? "That report is not in this browser's history" : "No reports yet"}
-            </p>
-            <p className="mx-auto mt-1 max-w-sm text-xs text-muted-foreground">
-              {requestedId
-                ? `No saved scan matches ${requestedId}. History is kept in this browser only.`
-                : "Reports are created when you save a scan on the Analyze page. Nothing leaves your browser."}
-            </p>
-            <Button onClick={() => setLocation("/analyze")} className="mt-5 bg-teal text-background hover:bg-teal/90">
-              <ScanSearch size={15} className="mr-1.5" /> Analyze an interaction
-            </Button>
+          <CardContent className="p-0">
+            <EmptyState
+              icon={FileSearch}
+              title={requestedId ? "That report is not in this browser's history" : "No reports yet"}
+              message={
+                requestedId
+                  ? `No saved scan matches ${requestedId}. History is kept in this browser only.`
+                  : "Reports are created when you save a scan on the Analyze page. Nothing leaves your browser."
+              }
+            />
           </CardContent>
         </Card>
       </div>
