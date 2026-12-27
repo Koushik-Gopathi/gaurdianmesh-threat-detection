@@ -1,16 +1,18 @@
 import type { ReactNode } from "react";
 import { Link } from "wouter";
-import { ScanSearch } from "lucide-react";
+import { ScanSearch, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 /** Shared empty state: says what will appear here and offers a way to get there. */
 export function EmptyState({
+  icon: Icon,
   title,
   message,
   actionLabel = "Analyze an interaction",
   actionHref = "/analyze",
   children,
 }: {
+  icon?: LucideIcon;
   title: string;
   message: string;
   actionLabel?: string;
@@ -19,6 +21,7 @@ export function EmptyState({
 }) {
   return (
     <div className="flex flex-col items-center gap-4 p-8 text-center sm:p-10">
+      {Icon && <Icon size={32} className="text-muted-foreground/40" aria-hidden="true" />}
       <div>
         <p className="font-semibold text-foreground">{title}</p>
         <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">{message}</p>
