@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import { describeConfig, ConfigError } from "../../client/src/proxyConfig";
 import { loadConfig } from "../../client/src/loadProxyConfig";
 import { startStdioProxy } from "./stdioProxy";
+import { createInteractionLog, DEFAULT_INTERACTION_LOG } from "./interactionLog";
 
 export interface Args { config: string; upstream: string; command: string[] }
 
@@ -46,6 +47,7 @@ function main(): void {
     log(describeConfig(config));
     log(`  forwarding to: ${args.command.join(" ")}`);
 
+    const interactions = createInteractionLog(process.env.GUARDIANMESH_INTERACTION_LOG || DEFAULT_INTERACTION_LOG);
     const child = spawn(args.command[0], args.command.slice(1), { stdio: ["pipe", "pipe", "inherit"] });
     child.on("error", (e) => { log(`cannot start upstream: ${e.message}`); process.exit(1); });
     child.on("close", (code) => process.exit(code ?? 1));
@@ -53,6 +55,7 @@ function main(): void {
       agentIn: process.stdin, agentOut: process.stdout,
       upstreamIn: child.stdin, upstreamOut: child.stdout,
       config, upstream, log,
+      onScreened: (r) => { try { interactions.record(r); } catch (e) { log(`cannot record interaction: ${(e as Error).message}`); } },
     });
     // An upstream that exits early must not turn into an EPIPE crash.
     child.stdin.on("error", () => {});

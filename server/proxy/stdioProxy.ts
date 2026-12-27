@@ -6,13 +6,18 @@
  * bytes of the line untouched — a message is never re-serialised, so ordinary traffic is
  * byte-for-byte identical in both directions.
  *
- * Blocking is not implemented here yet: the screening result is reported through onScreened
- * and the message is forwarded regardless.
+ * A request the policy blocks is never forwarded upstream; the agent gets a JSON-RPC error
+ * naming the category, score and interaction id. The error deliberately carries NONE of the
+ * screened content or matched evidence — echoing it would put the withheld payload straight
+ * back into the agent's context. Responses are still forwarded (blocking them is a later ticket).
  */
+import { randomBytes } from "node:crypto";
 import type { Readable, Writable } from "node:stream";
 import type { ProxyConfig, Upstream } from "../../client/src/proxyConfig";
 import { screenInteraction, type Direction, type Interaction, type ScreeningResult } from "../../client/src/screenInteraction";
 
+/** JSON-RPC implementation-defined server-error range (-32000..-32099). */
+export const BLOCKED_CODE = -32001;
 export const DEFAULT_MAX_LINE_BYTES = 10 * 1024 * 1024;
 
 export interface StdioProxyOptions {
@@ -31,7 +36,8 @@ export interface StdioProxyOptions {
   screen?: (i: Interaction) => ScreeningResult;
 }
 
-type Parsed = { ok: true; content: string } | { ok: false; code: -32700 | -32600; message: string };
+type RpcId = string | number | null;
+type Parsed = { ok: true; content: string; requestIds: RpcId[]; batch: boolean } | { ok: false; code: -32700 | -32600; message: string };
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -55,12 +61,16 @@ export function parseLine(line: Buffer): Parsed {
   if (msgs.length === 0 || !msgs.every(isMessage))
     return { ok: false, code: -32600, message: "Invalid Request: not a JSON-RPC message" };
   const strings: string[] = [];
+  const requestIds: RpcId[] = [];
   for (const m of msgs as Record<string, unknown>[]) {
+    // Only a message with a method AND an id is a request that can be answered.
+    if (typeof m.method === "string" && (typeof m.id === "string" || typeof m.id === "number" || m.id === null))
+      requestIds.push(m.id);
     collectStrings(m.params, strings);
     collectStrings(m.result, strings);
     collectStrings(m.error, strings);
   }
-  return { ok: true, content: strings.join("\n") };
+  return { ok: true, content: strings.join("\n"), requestIds, batch: Array.isArray(json) };
 }
 
 /** Splits a byte stream into lines (without the "\n"), flagging lines over the size cap. */
@@ -101,6 +111,7 @@ export function startStdioProxy(o: StdioProxyOptions): void {
   const max = o.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES;
   const screen = o.screen ?? ((i: Interaction) => screenInteraction(i, o.config));
   let seq = 0;
+  const run = randomBytes(4).toString("hex"); // keeps ids unique across proxy runs
 
   const handle = (direction: Direction, raw: Buffer, terminated: boolean, dest: Writable) => {
     if (raw.toString("latin1").trim() === "") return; // blank line: carries no message
@@ -112,7 +123,7 @@ export function startStdioProxy(o: StdioProxyOptions): void {
       return;
     }
     if (parsed.content !== "") {
-      const id = `i-${++seq}`;
+      const id = `gm-${run}-${++seq}`;
       let result: ScreeningResult;
       try {
         result = screen({ direction, server: o.upstream.server, content: parsed.content, id });
@@ -123,9 +134,28 @@ export function startStdioProxy(o: StdioProxyOptions): void {
       if (result) {
         log(`${direction} ${result.interactionId}: ${result.reason}`);
         o.onScreened?.(result);
+        if (direction === "request" && result.decision === "block") {
+          refuse(parsed.requestIds, parsed.batch, result);
+          return;
+        }
       }
     }
     dest.write(terminated ? Buffer.concat([raw, Buffer.from("\n")]) : raw);
+  };
+
+  const refuse = (ids: RpcId[], batch: boolean, r: ScreeningResult) => {
+    const category = r.analysis?.category ?? "Screening Unavailable";
+    const riskScore = r.analysis?.riskScore ?? null;
+    const message =
+      `Blocked by GuardianMesh: ${category}` +
+      (riskScore === null ? "" : `, risk score ${riskScore}`) +
+      `, interaction ${r.interactionId}. The content was withheld.`;
+    // Fixed fields only (category is an engine enum, never request text).
+    const errors = ids.map((id) => ({
+      jsonrpc: "2.0", id,
+      error: { code: BLOCKED_CODE, message, data: { category, riskScore, interactionId: r.interactionId } },
+    }));
+    if (errors.length) o.agentOut.write(JSON.stringify(errors.length === 1 && !batch ? errors[0] : errors) + "\n");
   };
 
   const reply = (code: number, message: string) =>

@@ -85,4 +85,9 @@ server:
 Run `pnpm proxy -- --upstream <name> -- <server command>` (optionally `--config <file>`). The active
 configuration is logged to stderr at startup; stdout is reserved for the protocol. Messages are
 forwarded byte-for-byte; malformed input from the agent gets a JSON-RPC error and is not forwarded.
-Blocking a hostile message is not implemented yet: results are screened but everything is forwarded.
+A request scoring above `blockThreshold` is not forwarded; the agent receives a JSON-RPC error
+(code -32001) whose message and `data` name only the category, risk score and interaction id —
+never the matched evidence or the content itself. Every screened interaction is appended to
+`.guardianmesh/interactions.jsonl` (override with `GUARDIANMESH_INTERACTION_LOG`); look up the id
+from an error there to see the full analysis. `monitorOnly` records but never blocks. Blocking
+server responses is not implemented yet: they are screened and forwarded.
