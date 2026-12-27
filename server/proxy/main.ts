@@ -10,6 +10,9 @@ import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { describeConfig, ConfigError } from "../../client/src/proxyConfig";
 import { loadConfig } from "../../client/src/loadProxyConfig";
+import { createHistoryStore } from "../../client/src/lib/historyStore";
+import { selectBackend } from "../../client/src/lib/selectBackend";
+import { createInteractionRecorder } from "./recordInteractions";
 import { startStdioProxy } from "./stdioProxy";
 
 export interface Args { config: string; upstream: string; command: string[] }
@@ -49,10 +52,11 @@ function main(): void {
     const child = spawn(args.command[0], args.command.slice(1), { stdio: ["pipe", "pipe", "inherit"] });
     child.on("error", (e) => { log(`cannot start upstream: ${e.message}`); process.exit(1); });
     child.on("close", (code) => process.exit(code ?? 1));
+    const record = createInteractionRecorder(createHistoryStore(selectBackend()), { upstream: upstream.name, log });
     startStdioProxy({
       agentIn: process.stdin, agentOut: process.stdout,
       upstreamIn: child.stdin, upstreamOut: child.stdout,
-      config, upstream, log,
+      config, upstream, log, onScreened: record,
     });
     // An upstream that exits early must not turn into an EPIPE crash.
     child.stdin.on("error", () => {});

@@ -24,7 +24,7 @@ export interface StdioProxyOptions {
   upstreamOut: Readable;
   config: ProxyConfig;
   upstream: Upstream;
-  onScreened?: (result: ScreeningResult) => void;
+  onScreened?: (result: ScreeningResult, interaction: Interaction) => void;
   log?: (line: string) => void;
   maxLineBytes?: number;
   /** Replaceable screening function (defaults to the policy seam). */
@@ -101,6 +101,8 @@ export function startStdioProxy(o: StdioProxyOptions): void {
   const max = o.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES;
   const screen = o.screen ?? ((i: Interaction) => screenInteraction(i, o.config));
   let seq = 0;
+  // Unique per proxy run so ids stay unique in a history shared across restarts.
+  const run = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 
   const handle = (direction: Direction, raw: Buffer, terminated: boolean, dest: Writable) => {
     if (raw.toString("latin1").trim() === "") return; // blank line: carries no message
@@ -112,17 +114,19 @@ export function startStdioProxy(o: StdioProxyOptions): void {
       return;
     }
     if (parsed.content !== "") {
-      const id = `i-${++seq}`;
+      const id = `i-${run}-${++seq}`;
       let result: ScreeningResult;
+      let interaction: Interaction;
       try {
-        result = screen({ direction, server: o.upstream.server, content: parsed.content, id });
+        interaction = { direction, server: o.upstream.server, content: parsed.content, id };
+        result = screen(interaction);
       } catch (e) {
         log(`screening threw for ${id}: ${(e as Error).message}`);
         result = undefined as unknown as ScreeningResult;
       }
       if (result) {
         log(`${direction} ${result.interactionId}: ${result.reason}`);
-        o.onScreened?.(result);
+        o.onScreened?.(result, interaction!);
       }
     }
     dest.write(terminated ? Buffer.concat([raw, Buffer.from("\n")]) : raw);
