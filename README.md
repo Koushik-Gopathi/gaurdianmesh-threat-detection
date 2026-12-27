@@ -68,3 +68,21 @@ pnpm build && pnpm start
 - `client/src/pages/` — Analyze, Threat Report, Dashboard, Audit Logs, Attack Replay
 - `tests/` — corpus and tests
 - `server/index.ts` — static file server for production
+
+## Running the proxy (MCP stdio transport)
+
+GuardianMesh sits between an agent and an MCP server that speaks the stdio transport. Edit
+`guardianmesh.config.json`, then point the agent's MCP configuration at the proxy instead of the
+server:
+
+```json
+{ "mcpServers": { "github": {
+  "command": "pnpm",
+  "args": ["proxy", "--upstream", "github", "--", "npx", "-y", "@modelcontextprotocol/server-github"]
+} } }
+```
+
+Run `pnpm proxy -- --upstream <name> -- <server command>` (optionally `--config <file>`). The active
+configuration is logged to stderr at startup; stdout is reserved for the protocol. Messages are
+forwarded byte-for-byte; malformed input from the agent gets a JSON-RPC error and is not forwarded.
+Blocking a hostile message is not implemented yet: results are screened but everything is forwarded.
