@@ -165,16 +165,6 @@ describe("configured posture, not hard-coded", () => {
   });
 });
 
-describe("responses are not blocked here (that is a later ticket)", () => {
-  it("still forwards a hostile server response", async () => {
-    const h = harness();
-    const res = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: HOSTILE }] } }) + "\n";
-    h.upstreamOut.write(res);
-    await h.tick();
-    expect(h.got()).toBe(res);
-  });
-});
-
 describe("retrieving the analysis by interaction id", () => {
   it("returns the full analysis for the id named in the error", async () => {
     const log = createInteractionLog(join(mkdtempSync(join(tmpdir(), "gm-")), "interactions.jsonl"));
