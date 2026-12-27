@@ -6,6 +6,7 @@ import { useSyncExternalStore } from "react";
 import type { ThreatAnalysis } from "../threatEngine";
 import { createHistoryStore, type AnalysisRecord } from "./historyStore";
 import { STORAGE_KEY } from "./localStorageBackend";
+import { prepareImport, type ImportResult } from "./historyImport";
 import { selectBackend } from "./selectBackend";
 
 export type { AnalysisRecord };
@@ -28,6 +29,13 @@ export function getAnalysis(id: string | null | undefined): AnalysisRecord | und
 
 export function clearHistory() {
   store.clear();
+}
+
+/** Validate then merge an exported file into history. Writes only if the file is valid. */
+export function importHistory(text: string): ImportResult {
+  const result = prepareImport(text, store.list());
+  if (result.ok) store.replaceAll(result.records);
+  return result;
 }
 
 /** Newest first. */
