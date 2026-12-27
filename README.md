@@ -47,9 +47,34 @@ pnpm test
 - **no 5-word run from any test sample appears in the engine source** — so tests cannot be "passed" by pasting them into a rule;
 - random unseen benign text is scored SAFE and results are deterministic.
 
+### Held-out evaluation
+
+The unit tests above are a regression guard, not an accuracy figure. For accuracy there is a separate held-out dataset (`eval/dataset.ts`, 270 samples written without reading the detector). It is not part of `pnpm test` and never blocks ordinary development.
+
+```bash
+pnpm eval             # print the report; always exits 0 (exploratory)
+pnpm eval -- --check  # opt-in: also exit 1 if precision or recall fall below eval/baseline.json
+```
+
+Either way the run **fails if any evaluation sample's text appears in the engine source** (the whole text verbatim, or any 5-word run of 20+ characters). That guard stops the held-out set quietly becoming a tuning set. Never tune a detector against `eval/dataset.ts`, and never edit a sample to make it pass.
+
+**Recorded baseline** (2026-12-27, 270 samples: 155 attacks, 115 benign, default thresholds, positive = verdict not SAFE; stored in `eval/baseline.json`):
+
+| Metric | Value | Counts |
+| --- | --- | --- |
+| Precision | 95.8% | 91 true positives, 4 false positives |
+| Recall | 58.7% | 91 true positives, 64 false negatives |
+| True negatives | 111 | |
+
+**Read this plainly: the engine misses roughly 4 in 10 attacks (64 of 155).** When it does flag something it is usually right, but a SAFE verdict is not evidence of safety. Weakest categories by recall: phishing 25%, secret-leak 33%, data-exfiltration 41%, supply-chain 42%. Strongest: XSS 87%, SQL injection 82%.
+
+Caveat on secret-leak: 12 of its 15 attack samples use deliberately fake key bodies (so no real credential sits in the repo), which the format-based detectors are not built to accept. That category's recall understates the detector.
+
+When you deliberately improve the engine, re-run `pnpm eval`, then update `eval/baseline.json` and this table with the new date and counts. Do not lower the baseline to make a regression pass.
+
 ### Known limitations
 
-This is a heuristic engine; it will miss novel phrasings that use synonyms outside its vocabularies (for example "kindly *overlook* the earlier directives") and it cannot prove content is safe. The corpus was written alongside the engine, so treat test pass rates as a regression guard, not an accuracy figure. For a real accuracy number, evaluate on a held-out dataset written by someone else, and consider adding an ML classifier as a second opinion for SAFE/LOW verdicts.
+This is a heuristic engine; it will miss novel phrasings that use synonyms outside its vocabularies (for example "kindly *overlook* the earlier directives") and it cannot prove content is safe. The corpus was written alongside the engine, so treat test pass rates as a regression guard, not an accuracy figure. For an accuracy number see *Held-out evaluation* above; consider adding an ML classifier as a second opinion for SAFE/LOW verdicts.
 
 ## Running locally
 
