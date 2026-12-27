@@ -1,0 +1,10 @@
+{
+  "name": "guardianmesh-real-server-demo",
+  "private": true,
+  "type": "module",
+  "description": "Drives the GuardianMesh proxy in front of the real @modelcontextprotocol/server-filesystem using the official MCP SDK client.",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@modelcontextprotocol/server-filesystem": "2.6.0"
+  }
+}

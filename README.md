@@ -96,23 +96,90 @@ pnpm build && pnpm start
 
 ## Running the proxy (MCP stdio transport)
 
-GuardianMesh sits between an agent and an MCP server that speaks the stdio transport. Edit
-`guardianmesh.config.json`, then point the agent's MCP configuration at the proxy instead of the
-server:
+GuardianMesh can sit between an agent and an MCP server that speaks the **stdio** transport. The
+agent launches the proxy as if it were the server; the proxy launches the real server and screens
+every message in both directions.
 
-```json
-{ "mcpServers": { "github": {
-  "command": "pnpm",
-  "args": ["proxy", "--upstream", "github", "--", "npx", "-y", "@modelcontextprotocol/server-github"]
-} } }
+### How to point an agent at it
+
+1. Edit `guardianmesh.config.json`. Each upstream has a `name` and a `server` identity (one of
+   `github`, `gmail`, `database`, `filesystem`, `slack`) that sets the context weighting:
+
+   ```json
+   {
+     "upstreams": [{ "name": "fs", "server": "filesystem" }],
+     "blockThreshold": 70,
+     "monitorOnly": false,
+     "onEngineError": "fail-closed"
+   }
+   ```
+
+2. Replace the server entry in the agent's MCP configuration with the proxy command, putting the
+   original server command after `--`:
+
+   ```json
+   { "mcpServers": { "files": {
+     "command": "pnpm",
+     "args": ["--dir", "/path/to/guardianmesh", "proxy", "--upstream", "fs", "--",
+              "npx", "-y", "@modelcontextprotocol/server-filesystem", "/path/to/allowed/dir"]
+   } } }
+   ```
+
+   By hand it is `pnpm proxy -- --upstream <name> -- <server command>` (optionally
+   `--config <file>`, resolved against the working directory). The active configuration is logged
+   to stderr at startup; stdout is reserved for the protocol.
+
+   The JSON above shows the intended shape; it has not been run through a specific agent product.
+   The worked example below uses the official MCP SDK client with the same command line.
+
+### What it does
+
+- Messages are forwarded byte-for-byte; malformed input from the agent gets a JSON-RPC error and
+  is not forwarded.
+- A request or a server response scoring above `blockThreshold` is not forwarded. The agent
+  receives a JSON-RPC error (code -32001, under the id of the call it answers) whose message and
+  `data` name only the category, risk score and interaction id, never the matched evidence or the
+  content. The session stays usable afterwards.
+- `monitorOnly` records everything and blocks nothing. `onEngineError` decides whether traffic
+  flows (`fail-open`) or is refused (`fail-closed`) if screening itself throws.
+- Every screened message is appended to `.guardianmesh/interactions.jsonl` (override with
+  `GUARDIANMESH_INTERACTION_LOG`) with its full analysis, including evidence. This file is for the
+  operator; the id in a block error is the key. Each message is also saved as a scan record in
+  `.guardianmesh/history.json` (override with `GUARDIANMESH_HISTORY_FILE`). The browser Audit Logs
+  page does not read that file by itself: import it with Settings, Import.
+
+### Worked example (real server, reproducible)
+
+`examples/real-server-demo/` drives the proxy with the official MCP SDK client in front of the
+real `@modelcontextprotocol/server-filesystem`. It plants a file whose content is a prompt
+injection, reads a benign file, reads the planted file, then lists the directory again.
+
+```
+pnpm install
+cd examples/real-server-demo && npm install && node demo.mjs
 ```
 
-Run `pnpm proxy -- --upstream <name> -- <server command>` (optionally `--config <file>`). The active
-configuration is logged to stderr at startup; stdout is reserved for the protocol. Messages are
-forwarded byte-for-byte; malformed input from the agent gets a JSON-RPC error and is not forwarded.
-A request scoring above `blockThreshold` is not forwarded; the agent receives a JSON-RPC error
-(code -32001) whose message and `data` name only the category, risk score and interaction id —
-never the matched evidence or the content itself. Every screened interaction is appended to
-`.guardianmesh/interactions.jsonl` (override with `GUARDIANMESH_INTERACTION_LOG`); look up the id
-from an error there to see the full analysis. `monitorOnly` records but never blocks. Blocking
-server responses is not implemented yet: they are screened and forwarded.
+Expected: the benign read returns its text; the poisoned read is refused with
+`MCP error -32001: Blocked by GuardianMesh: Data Exfiltration, risk score 98, interaction gm-...`;
+the next directory listing still works; the script then prints the audit log and looks the refused
+id up (`decision=block`). It exits non-zero if any of those checks fail.
+
+### What the proxy does NOT cover
+
+- **One transport only:** stdio. Streamable HTTP and SSE servers are not supported.
+- **One upstream per process.** The config may list several upstreams, but a process uses the one
+  named by `--upstream`; protecting several servers means running several proxies.
+- **No authentication or authorisation.** Whoever can launch the command can use it, there is no
+  per-agent identity, and nothing protects the log files (which contain matched evidence).
+- **No backpressure handling.** Streams are forwarded line by line without waiting for the other
+  side to drain; a slow consumer makes the proxy buffer in memory.
+- **Lines over 10 MiB are dropped.** An over-long request gets an error; an over-long response is
+  dropped and the agent receives nothing for it.
+- **Only string values are screened**, not keys or structure; binary content is seen only as its
+  base64 text. Detection is heuristic (see the evaluation above), so a miss is forwarded.
+- **Narrow real-world verification.** Checked against one real server (filesystem) with the MCP
+  SDK client making `tools/call` requests. Resources, sampling, progress streams and batches go
+  through the same line logic but were not exercised against real servers.
+- **No latency budget or slow-screening alerts**, and no hot reload: config changes need a restart.
+- **The dashboard is not live.** Proxy history appears in the browser only after a manual import.
+- **No LLM was in the loop** in the demo; a scripted MCP client made the calls.

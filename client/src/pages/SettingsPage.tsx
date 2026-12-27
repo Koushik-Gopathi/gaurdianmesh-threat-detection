@@ -3,7 +3,7 @@
  *
  * Detection settings feed straight into analyzeThreat, so a change here moves
  * the next scan's score. Anything this build cannot honour (accounts, API
- * keys, live MCP connections, notifications) is named as not built rather
+ * keys, notifications, in-browser MCP connections) is named as not built rather
  * than mocked up, so the page never implies capability that isn't there.
  */
 import { useMemo, useRef, useState } from "react";
@@ -373,9 +373,11 @@ export default function SettingsPage() {
               </CardHeader>
               <CardContent>
                 <p className="text-sm text-muted-foreground">
-                  This build analyses text you paste in, entirely inside your browser. There are no
-                  accounts, no API keys, no live connections to MCP servers and no notifications, so
-                  there is nothing here to configure. Live interception is the next thing to build.
+                  This page analyses text you paste in, entirely inside your browser; it holds no
+                  accounts, API keys or notifications, and it never connects to an MCP server itself.
+                  Live interception is a separate command-line proxy (see "Running the proxy" in the
+                  README): it is configured by guardianmesh.config.json, not here, and its history
+                  reaches this app only when you import the file it writes.
                 </p>
               </CardContent>
             </Card>
