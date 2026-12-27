@@ -29,7 +29,7 @@ export interface StdioProxyOptions {
   upstreamOut: Readable;
   config: ProxyConfig;
   upstream: Upstream;
-  onScreened?: (result: ScreeningResult) => void;
+  onScreened?: (result: ScreeningResult, interaction: Interaction) => void;
   log?: (line: string) => void;
   maxLineBytes?: number;
   /** Replaceable screening function (defaults to the policy seam). */
@@ -113,7 +113,8 @@ export function startStdioProxy(o: StdioProxyOptions): void {
   const max = o.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES;
   const screen = o.screen ?? ((i: Interaction) => screenInteraction(i, o.config));
   let seq = 0;
-  const run = randomBytes(4).toString("hex"); // keeps ids unique across proxy runs
+  // Unique per proxy run so ids stay unique in a history shared across restarts.
+  const run = randomBytes(4).toString("hex");
 
   const handle = (direction: Direction, raw: Buffer, terminated: boolean, dest: Writable) => {
     if (raw.toString("latin1").trim() === "") return; // blank line: carries no message
@@ -127,18 +128,20 @@ export function startStdioProxy(o: StdioProxyOptions): void {
     if (parsed.content !== "") {
       const id = `gm-${run}-${++seq}`;
       let result: ScreeningResult;
+      let interaction: Interaction;
       try {
-        result = screen({ direction, server: o.upstream.server, content: parsed.content, id });
+        interaction = { direction, server: o.upstream.server, content: parsed.content, id };
+        result = screen(interaction);
       } catch (e) {
         log(`screening threw for ${id}: ${(e as Error).message}`);
         result = undefined as unknown as ScreeningResult;
       }
       if (result) {
         log(`${direction} ${result.interactionId}: ${result.reason}`);
-        o.onScreened?.(result);
+        o.onScreened?.(result, interaction!);
         if (result.decision === "block") {
-          // Blocked requests are answered to the agent; a blocked response is replaced by an
-          // error for the agent; a blocked server-initiated request is answered to the server.
+          // A blocked response is replaced by an error for the agent; a blocked server-initiated
+          // request is answered to the server instead.
           const serverAsked = direction === "response" && parsed.asksAgent;
           refuse(parsed.requestIds, parsed.batch, result, serverAsked ? o.upstreamIn : o.agentOut);
           return;
