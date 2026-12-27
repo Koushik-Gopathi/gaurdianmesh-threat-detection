@@ -57,6 +57,7 @@ export default function AuditLogsDetailPanel({ entry, onClose }: AuditLogsDetail
                   ["Decision", entry.decision.toUpperCase()],
                   ["Status", `${entry.status} (${entry.riskScore})`],
                   ["Server", serverLabel(entry.server)],
+                  ...(entry.direction ? [["Direction", entry.direction], ["Upstream", entry.upstream ?? "-"], ["Enforced", entry.screeningError ? `${entry.enforced} (screening failed)` : entry.enforced ?? "-"]] : []),
                   ["Confidence", `${entry.confidence}%`],
                   ["Category", entry.category],
                   ["Timestamp", new Date(entry.timestamp).toLocaleString()],

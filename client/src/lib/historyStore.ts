@@ -8,7 +8,18 @@ export interface AnalysisRecord extends ThreatAnalysis {
   id: string;
   /** The analysed content (truncated for storage). */
   input: string;
+  /** Set for records written by the proxy. */
+  direction?: "request" | "response";
+  /** Name of the configured upstream the interaction travelled to/from. */
+  upstream?: string;
+  /** What the proxy actually did, distinct from `decision`, which is the engine's verdict. */
+  enforced?: "allowed" | "blocked";
+  /** True when the engine failed and `signals`/score are placeholders, not a real analysis. */
+  screeningError?: boolean;
 }
+
+/** Optional provenance for a record. `id` overrides the generated one. */
+export type RecordMeta = Partial<Pick<AnalysisRecord, "id" | "direction" | "upstream" | "enforced" | "screeningError">>;
 
 /** Where records are kept. Records are newest first. */
 export interface HistoryBackend {
@@ -22,7 +33,7 @@ export interface HistoryBackend {
 }
 
 export interface HistoryStore {
-  save(analysis: ThreatAnalysis, input: string): AnalysisRecord;
+  save(analysis: ThreatAnalysis, input: string, meta?: RecordMeta): AnalysisRecord;
   get(id: string | null | undefined): AnalysisRecord | undefined;
   /** Newest first. Same array reference until the history changes. */
   list(): AnalysisRecord[];
@@ -76,11 +87,12 @@ export function createHistoryStore(
   }
 
   return {
-    save(analysis, input) {
+    save(analysis, input, meta = {}) {
       const record: AnalysisRecord = {
         ...analysis,
         id: `THR-${analysis.timestamp.slice(0, 10).replace(/-/g, "")}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`,
         input: input.length > MAX_INPUT_CHARS ? input.slice(0, MAX_INPUT_CHARS) + "…" : input,
+        ...meta,
       };
       const add = (current: AnalysisRecord[]) => [record, ...current].slice(0, max);
       if (backend.update) {
