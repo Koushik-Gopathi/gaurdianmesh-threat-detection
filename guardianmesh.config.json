@@ -1,0 +1,6 @@
+{
+  "upstreams": [{ "name": "github", "server": "github" }],
+  "blockThreshold": 70,
+  "monitorOnly": false,
+  "onEngineError": "fail-closed"
+}
