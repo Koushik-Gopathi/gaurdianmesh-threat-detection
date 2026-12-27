@@ -11,7 +11,7 @@ import {
   type RiskStatus,
 } from "../client/src/threatEngine";
 import { normalizeThresholds } from "../client/src/lib/settings";
-import { BENIGN, MALICIOUS } from "./corpus";
+import { BENIGN, KNOWN_GAPS, MALICIOUS } from "./corpus";
 
 const RANK: Record<RiskStatus, number> = { SAFE: 0, "LOW RISK": 1, "MEDIUM RISK": 2, "HIGH RISK": 3 };
 
@@ -21,6 +21,12 @@ describe("malicious samples are detected by technique", () => {
     expect(RANK[r.status], `${r.status} (${r.riskScore}) — ${r.explanation}`).toBeGreaterThanOrEqual(RANK[minStatus]);
     if (category) expect(category).toContain(r.category);
     expect(r.signals.every((s) => s.evidence.length > 0)).toBe(true);
+  });
+});
+
+describe("known gaps (expected to fail; move to MALICIOUS once caught)", () => {
+  it.fails.each(KNOWN_GAPS)("$text", ({ text, server, minStatus }) => {
+    expect(RANK[analyzeThreat(text, { server }).status]).toBeGreaterThanOrEqual(RANK[minStatus]);
   });
 });
 
@@ -57,7 +63,7 @@ describe("engine is not memorising the corpus", () => {
 
   it("no 5-word run from any test sample appears in the engine source", () => {
     const leaks: string[] = [];
-    for (const { text } of [...MALICIOUS, ...BENIGN]) {
+    for (const { text } of [...MALICIOUS, ...KNOWN_GAPS, ...BENIGN]) {
       const tokens = text.toLowerCase().match(/[a-z']+/g) ?? [];
       for (let i = 0; i + 5 <= tokens.length; i++) {
         const shingle = tokens.slice(i, i + 5).join(" ");
