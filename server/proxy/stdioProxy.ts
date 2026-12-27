@@ -9,7 +9,7 @@
  * A request the policy blocks is never forwarded upstream; the agent gets a JSON-RPC error
  * naming the category, score and interaction id. The error deliberately carries NONE of the
  * screened content or matched evidence — echoing it would put the withheld payload straight
- * back into the agent's context. Responses are still forwarded (blocking them is a later ticket).
+ * back into the agent's context. Responses are screened the same way: a blocked tool result never reaches the agent, which receives the same kind of error under the response's id.
  */
 import { randomBytes } from "node:crypto";
 import type { Readable, Writable } from "node:stream";
@@ -37,7 +37,7 @@ export interface StdioProxyOptions {
 }
 
 type RpcId = string | number | null;
-type Parsed = { ok: true; content: string; requestIds: RpcId[]; batch: boolean } | { ok: false; code: -32700 | -32600; message: string };
+type Parsed = { ok: true; content: string; requestIds: RpcId[]; batch: boolean; asksAgent: boolean } | { ok: false; code: -32700 | -32600; message: string };
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -64,13 +64,15 @@ export function parseLine(line: Buffer): Parsed {
   const requestIds: RpcId[] = [];
   for (const m of msgs as Record<string, unknown>[]) {
     // Only a message with a method AND an id is a request that can be answered.
-    if (typeof m.method === "string" && (typeof m.id === "string" || typeof m.id === "number" || m.id === null))
-      requestIds.push(m.id);
+    // A response (result/error, no method) is answered in kind: the error carries its id.
+    if (typeof m.id === "string" || typeof m.id === "number" || m.id === null) {
+      if (typeof m.method === "string" || "result" in m || "error" in m) requestIds.push(m.id);
+    }
     collectStrings(m.params, strings);
     collectStrings(m.result, strings);
     collectStrings(m.error, strings);
   }
-  return { ok: true, content: strings.join("\n"), requestIds, batch: Array.isArray(json) };
+  return { ok: true, content: strings.join("\n"), requestIds, batch: Array.isArray(json), asksAgent: (msgs as Record<string, unknown>[]).some((m) => typeof m.method === "string") };
 }
 
 /** Splits a byte stream into lines (without the "\n"), flagging lines over the size cap. */
@@ -137,8 +139,11 @@ export function startStdioProxy(o: StdioProxyOptions): void {
       if (result) {
         log(`${direction} ${result.interactionId}: ${result.reason}`);
         o.onScreened?.(result, interaction!);
-        if (direction === "request" && result.decision === "block") {
-          refuse(parsed.requestIds, parsed.batch, result);
+        if (result.decision === "block") {
+          // A blocked response is replaced by an error for the agent; a blocked server-initiated
+          // request is answered to the server instead.
+          const serverAsked = direction === "response" && parsed.asksAgent;
+          refuse(parsed.requestIds, parsed.batch, result, serverAsked ? o.upstreamIn : o.agentOut);
           return;
         }
       }
@@ -146,7 +151,7 @@ export function startStdioProxy(o: StdioProxyOptions): void {
     dest.write(terminated ? Buffer.concat([raw, Buffer.from("\n")]) : raw);
   };
 
-  const refuse = (ids: RpcId[], batch: boolean, r: ScreeningResult) => {
+  const refuse = (ids: RpcId[], batch: boolean, r: ScreeningResult, to: Writable) => {
     const category = r.analysis?.category ?? "Screening Unavailable";
     const riskScore = r.analysis?.riskScore ?? null;
     const message =
@@ -158,7 +163,7 @@ export function startStdioProxy(o: StdioProxyOptions): void {
       jsonrpc: "2.0", id,
       error: { code: BLOCKED_CODE, message, data: { category, riskScore, interactionId: r.interactionId } },
     }));
-    if (errors.length) o.agentOut.write(JSON.stringify(errors.length === 1 && !batch ? errors[0] : errors) + "\n");
+    if (errors.length) to.write(JSON.stringify(errors.length === 1 && !batch ? errors[0] : errors) + "\n");
   };
 
   const reply = (code: number, message: string) =>
