@@ -75,7 +75,10 @@ export function createFileBackend(options: FileBackendOptions): HistoryBackend {
         fs.closeSync(fs.openSync(lockFile, "wx"));
         break;
       } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+        // On Windows, opening a lock file another process is deleting reports EPERM/EBUSY/EACCES
+        // rather than EEXIST. That is contention, not failure: retry until the lock timeout.
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code !== "EEXIST" && code !== "EPERM" && code !== "EBUSY" && code !== "EACCES") throw e;
         try {
           if (Date.now() - fs.statSync(lockFile).mtimeMs > STALE_LOCK_MS) fs.rmSync(lockFile, { force: true });
         } catch {
