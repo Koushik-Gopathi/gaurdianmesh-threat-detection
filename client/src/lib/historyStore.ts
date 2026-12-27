@@ -27,6 +27,8 @@ export interface HistoryStore {
   /** Newest first. Same array reference until the history changes. */
   list(): AnalysisRecord[];
   clear(): void;
+  /** Replace the whole history (newest first), applying the record cap. Used by import. */
+  replaceAll(records: AnalysisRecord[]): void;
   subscribe(listener: () => void): () => void;
   /** Drop the cached copy and tell subscribers (use when the backend changed externally). */
   refresh(): void;
@@ -96,6 +98,7 @@ export function createHistoryStore(
     get: (id) => (id ? list().find((r) => r.id === id) : undefined),
     list,
     clear: () => write([]),
+    replaceAll: (records) => write(records.slice(0, max)),
     subscribe(listener) {
       listeners.add(listener);
       return () => void listeners.delete(listener);

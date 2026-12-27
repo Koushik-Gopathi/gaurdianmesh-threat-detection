@@ -6,7 +6,7 @@
  * keys, live MCP connections, notifications) is named as not built rather
  * than mocked up, so the page never implies capability that isn't there.
  */
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   Code2,
@@ -22,6 +22,7 @@ import {
   Shield,
   Sun,
   Trash2,
+  Upload,
   Database as DataIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -38,8 +39,9 @@ import {
   updateSettings,
   useSettings,
 } from "@/lib/settings";
-import { clearHistory, useAnalysisHistory } from "@/lib/analysisHistory";
+import { clearHistory, importHistory, useAnalysisHistory } from "@/lib/analysisHistory";
 import { downloadFile, prepareExport } from "@/lib/historyExport";
+import { readFileText } from "@/lib/historyImport";
 
 const tabs = [
   { id: "detection", label: "Detection", icon: Shield },
@@ -92,6 +94,24 @@ export default function SettingsPage() {
     }
     downloadFile(result.filename, result.json);
     toast.success(result.message);
+  }
+
+  const importInput = useRef<HTMLInputElement>(null);
+
+  async function onImportFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    let text: string;
+    try {
+      text = await readFileText(file);
+    } catch {
+      toast.error("Import failed: could not read the file. Your existing history was not changed.");
+      return;
+    }
+    const result = importHistory(text);
+    if (result.ok) toast.success(result.message);
+    else toast.error(result.message);
   }
 
   function wipeHistory() {
@@ -316,6 +336,21 @@ export default function SettingsPage() {
                   disabled={history.length === 0}
                 >
                   <Download size={14} className="mr-1.5" /> Export as JSON
+                </Button>
+                <input
+                  ref={importInput}
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={onImportFile}
+                />
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="border-border/50 text-xs"
+                  onClick={() => importInput.current?.click()}
+                >
+                  <Upload size={14} className="mr-1.5" /> Import from JSON
                 </Button>
                 <Button
                   variant="outline"
