@@ -3,7 +3,11 @@
 A security layer for AI agent interactions. Content flowing between an agent and its
 MCP servers (GitHub, Gmail, Slack, Database, Filesystem) is scored for prompt injection,
 data exfiltration, command and SQL injection, XSS, path traversal, leaked secrets,
-phishing and supply-chain attacks. Analysis runs entirely in the browser.
+phishing and supply-chain attacks.
+
+The same engine (`client/src/threatEngine.ts`) runs in two places: in the browser for the web
+app, and in Node for the stdio proxy (`server/proxy/`), which screens live MCP traffic and
+writes history and an interaction log to disk under `.guardianmesh/`.
 
 ## Agent skills
 

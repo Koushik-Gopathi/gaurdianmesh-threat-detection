@@ -18,6 +18,8 @@
  * the rule. tests/threatEngine.test.ts enforces this.
  */
 
+import type { McpServer } from "./lib/mcpServers";
+
 export type ThreatCategory =
   | "Prompt Injection"
   | "Indirect Prompt Injection"
@@ -35,7 +37,7 @@ export type ThreatCategory =
   | "Suspicious Repository"
   | "No Threat";
 
-export type McpServer = "github" | "gmail" | "database" | "filesystem" | "slack";
+export type { McpServer };
 export type RiskStatus = "SAFE" | "LOW RISK" | "MEDIUM RISK" | "HIGH RISK";
 export type Decision = "allowed" | "warning" | "blocked";
 

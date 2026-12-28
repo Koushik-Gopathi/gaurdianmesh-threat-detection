@@ -2,9 +2,9 @@
  * Proxy configuration: shape, validation and startup description. Pure — no I/O.
  * Reading the file lives in loadProxyConfig.ts so the screening seam stays I/O-free.
  */
+import { MCP_SERVER_IDS } from "./lib/mcpServers";
 import { DEFAULT_THRESHOLDS, type McpServer, type RiskThresholds } from "./threatEngine";
 
-export const KNOWN_SERVERS: readonly McpServer[] = ["github", "gmail", "database", "filesystem", "slack"];
 export type FailPosture = "fail-open" | "fail-closed";
 
 export interface Upstream {
@@ -46,8 +46,8 @@ export function parseConfig(raw: unknown): ProxyConfig {
       if (typeof name !== "string" || name.trim() === "") problems.push(`upstreams[${i}].name: must be a non-empty string`);
       else if (seen.has(name)) problems.push(`upstreams[${i}].name: "${name}" is already used`);
       else seen.add(name);
-      if (typeof server !== "string" || !KNOWN_SERVERS.includes(server as McpServer))
-        problems.push(`upstreams[${i}].server: must be one of ${KNOWN_SERVERS.join(", ")}`);
+      if (typeof server !== "string" || !MCP_SERVER_IDS.includes(server as McpServer))
+        problems.push(`upstreams[${i}].server: must be one of ${MCP_SERVER_IDS.join(", ")}`);
       else if (typeof name === "string") upstreams.push({ name, server: server as McpServer });
     });
   }

@@ -7,11 +7,6 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import {
   ArrowRight,
-  Code2,
-  Database,
-  Folder,
-  Mail,
-  MessageSquare,
   ShieldCheck,
   Save,
   Trash2,
@@ -20,6 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { toast } from "sonner";
+import { MCP_SERVER_OPTIONS } from "@/components/mcpServerIcons";
 import { analyzeThreat, DETECTOR_COUNT, type McpServer, type ThreatAnalysis } from "../threatEngine";
 import { saveAnalysis } from "@/lib/analysisHistory";
 import { findSpans, segment } from "@/lib/highlight";
@@ -27,14 +23,6 @@ import { useSettings } from "@/lib/settings";
 import { riskStyle } from "@/lib/riskStyle";
 import { Verdict } from "@/components/verdict/Verdict";
 import { IndicatorRow } from "@/components/verdict/IndicatorRow";
-
-const mcpServers: { id: McpServer; label: string; icon: React.ElementType }[] = [
-  { id: "github", label: "GitHub", icon: Code2 },
-  { id: "gmail", label: "Gmail", icon: Mail },
-  { id: "database", label: "Database", icon: Database },
-  { id: "filesystem", label: "Filesystem", icon: Folder },
-  { id: "slack", label: "Slack", icon: MessageSquare },
-];
 
 /* Examples to try — each exercises a different detector family. */
 const examples: { label: string; server: McpServer; text: string }[] = [
@@ -138,7 +126,7 @@ export default function AnalyzeMCPPage() {
                   Source MCP server
                 </span>
                 <div className="flex flex-wrap gap-2">
-                  {mcpServers.map((s) => {
+                  {MCP_SERVER_OPTIONS.map((s) => {
                     const Icon = s.icon;
                     const active = server === s.id;
                     return (

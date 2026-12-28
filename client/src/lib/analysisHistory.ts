@@ -8,6 +8,7 @@ import { createHistoryStore, type AnalysisRecord } from "./historyStore";
 import { STORAGE_KEY } from "./localStorageBackend";
 import { prepareImport, type ImportResult } from "./historyImport";
 import { selectBackend } from "./selectBackend";
+import { MCP_SERVER_LABELS } from "./mcpServers";
 
 export type { AnalysisRecord };
 
@@ -43,14 +44,6 @@ export function useAnalysisHistory(): AnalysisRecord[] {
   return useSyncExternalStore(store.subscribe, store.list, () => []);
 }
 
-export const SERVER_LABELS: Record<string, string> = {
-  github: "GitHub",
-  gmail: "Gmail",
-  database: "Database",
-  filesystem: "Filesystem",
-  slack: "Slack",
-};
-
 export function serverLabel(server: string | undefined) {
-  return server ? `${SERVER_LABELS[server] ?? server} MCP` : "Unspecified";
+  return server ? `${(MCP_SERVER_LABELS as Record<string, string>)[server] ?? server} MCP` : "Unspecified";
 }
