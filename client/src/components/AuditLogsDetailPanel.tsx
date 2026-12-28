@@ -9,6 +9,9 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { serverLabel, type AnalysisRecord } from "@/lib/analysisHistory";
+import { auditJson } from "@/lib/historyExport";
+import { screeningFailure } from "@/lib/screeningFailure";
+import { UnscreenedVerdict } from "@/components/verdict/Unscreened";
 
 interface AuditLogsDetailPanelProps {
   entry: AnalysisRecord | null;
@@ -27,7 +30,9 @@ export function downloadFile(name: string, content: string, type: string) {
 }
 
 export default function AuditLogsDetailPanel({ entry, onClose }: AuditLogsDetailPanelProps) {
-  const json = entry ? JSON.stringify(entry, null, 2) : "";
+  // A one-record export is the same file format as the list export, minus the array.
+  const json = entry ? JSON.stringify(JSON.parse(auditJson([entry]))[0], null, 2) : "";
+  const failure = entry ? screeningFailure(entry) : null;
 
   return (
     <AnimatePresence>
@@ -52,14 +57,14 @@ export default function AuditLogsDetailPanel({ entry, onClose }: AuditLogsDetail
             </div>
 
             <div className="p-6 space-y-6">
+              {failure && <UnscreenedVerdict failure={failure} />}
+
               <div className="grid grid-cols-2 gap-3">
                 {[
-                  ["Decision", entry.decision.toUpperCase()],
-                  ["Status", `${entry.status} (${entry.riskScore})`],
+                  ...(failure ? [] : [["Decision", entry.decision.toUpperCase()], ["Status", `${entry.status} (${entry.riskScore})`]]),
                   ["Server", serverLabel(entry.server)],
-                  ...(entry.direction ? [["Direction", entry.direction], ["Upstream", entry.upstream ?? "-"], ["Enforced", entry.screeningError ? `${entry.enforced} (screening failed)` : entry.enforced ?? "-"]] : []),
-                  ["Confidence", `${entry.confidence}%`],
-                  ["Category", entry.category],
+                  ...(entry.direction ? [["Direction", entry.direction], ["Upstream", entry.upstream ?? "-"], ["Enforced", entry.enforced ?? "-"]] : []),
+                  ...(failure ? [] : [["Confidence", `${entry.confidence}%`], ["Category", entry.category]]),
                   ["Timestamp", new Date(entry.timestamp).toLocaleString()],
                 ].map(([label, value]) => (
                   <div key={label} className="p-3 rounded-lg bg-background/50 border border-border/30">

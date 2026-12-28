@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import type { AnalysisRecord } from "@/lib/historyStore";
 import { riskStyle } from "@/lib/riskStyle";
+import { screeningFailure } from "@/lib/screeningFailure";
+import { UnscreenedVerdict } from "./Unscreened";
 import { Verdict } from "./Verdict";
 import { IndicatorRow } from "./IndicatorRow";
 
@@ -20,6 +22,17 @@ export function ScanVerdictCard({
   showEvidence?: boolean;
   children?: ReactNode;
 }) {
+  const failure = screeningFailure(record);
+  if (failure) {
+    return (
+      <Card className={`border border-dashed bg-card/60 ${riskStyle(failure.band).ring}`}>
+        <CardContent className="p-5">
+          <UnscreenedVerdict failure={failure} />
+          {children}
+        </CardContent>
+      </Card>
+    );
+  }
   return (
     <Card className={`border bg-card/60 ${riskStyle(record.status).ring}`}>
       <CardContent className="p-5">

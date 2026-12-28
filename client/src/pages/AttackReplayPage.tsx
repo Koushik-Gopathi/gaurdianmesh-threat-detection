@@ -29,6 +29,7 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { getAnalysis, serverLabel, useAnalysisHistory } from "@/lib/analysisHistory";
 import { buildReplaySteps, type StepIcon } from "@/lib/replaySteps";
+import { screeningFailure } from "@/lib/screeningFailure";
 import { EmptyState } from "@/components/EmptyState";
 import { ScanVerdictCard } from "@/components/verdict/ScanVerdictCard";
 
@@ -69,7 +70,9 @@ export default function AttackReplayPage() {
   const search = useSearch();
   const [, setLocation] = useLocation();
   const requestedId = new URLSearchParams(search).get("id");
-  const record = (requestedId ? getAnalysis(requestedId) : undefined) ?? history.find((r) => r.status !== "SAFE") ?? history[0];
+  // With nothing requested, open on a real detection rather than a failed screening.
+  const record =
+    (requestedId ? getAnalysis(requestedId) : undefined) ?? history.find((r) => !r.screeningError && r.status !== "SAFE") ?? history[0];
   const steps = useMemo(() => (record ? buildReplaySteps(record, serverLabel(record.server)) : []), [record]);
 
   const [currentStep, setCurrentStep] = useState(-1);
@@ -125,8 +128,9 @@ export default function AttackReplayPage() {
     );
   }
 
+  const failure = screeningFailure(record);
   const showFlow = currentStep >= 0;
-  const flagged = history.filter((r) => r.status !== "SAFE");
+  const flagged = history.filter((r) => r.screeningError || r.status !== "SAFE");
   const options = flagged.some((r) => r.id === record.id) ? flagged : [record, ...flagged];
 
   return (
@@ -135,7 +139,15 @@ export default function AttackReplayPage() {
         <div className="min-w-0">
           <h1 className="font-display text-2xl font-bold text-foreground">Attack replay</h1>
           <p className="mt-1 break-words text-sm text-muted-foreground">
-            Step-by-step reconstruction of how <span className="font-mono text-xs">{record.id}</span> was evaluated
+            {failure ? (
+              <>
+                Nothing to replay for <span className="font-mono text-xs">{record.id}</span>: screening did not run
+              </>
+            ) : (
+              <>
+                Step-by-step reconstruction of how <span className="font-mono text-xs">{record.id}</span> was evaluated
+              </>
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -146,12 +158,12 @@ export default function AttackReplayPage() {
             <SelectContent>
               {options.slice(0, 50).map((r) => (
                 <SelectItem key={r.id} value={r.id}>
-                  <span className="font-mono text-xs">{r.id}</span> · {r.riskScore} · {r.category}
+                  <span className="font-mono text-xs">{r.id}</span> · {screeningFailure(r)?.label ?? `${r.riskScore} · ${r.category}`}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
-          <Button onClick={playReplay} disabled={isPlaying} className="bg-teal text-background hover:bg-teal/90">
+          <Button onClick={playReplay} disabled={isPlaying || !!failure} className="bg-teal text-background hover:bg-teal/90">
             {isPlaying ? (
               <>
                 <Zap size={16} className="mr-2 animate-pulse" /> Replaying...
@@ -172,7 +184,17 @@ export default function AttackReplayPage() {
         <Card className="min-w-0 border-border/50 bg-card/60">
           <CardContent className="p-5 md:p-8">
             <AnimatePresence mode="wait">
-              {!showFlow ? (
+              {failure ? (
+                <motion.div key={`failed-${record.id}`} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="flex flex-col items-center gap-4 py-10 text-center">
+                  <p className="font-display text-lg font-bold text-foreground">{failure.headline}</p>
+                  <p className="max-w-md text-xs leading-relaxed text-foreground/80">
+                    {failure.detail} No detector ran and no score was calculated, so there are no steps to replay.
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {new Date(record.timestamp).toLocaleString()} · {serverLabel(record.server)}
+                  </p>
+                </motion.div>
+              ) : !showFlow ? (
                 <motion.div key="idle" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.3 }} className="flex flex-col items-center gap-5 text-center">
                   <div className="relative flex h-[260px] w-full items-center justify-center">
                     <MeshNodeLayout count={steps.length} />

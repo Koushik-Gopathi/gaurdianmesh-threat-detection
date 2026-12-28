@@ -14,13 +14,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { toast } from "sonner";
 import AuditLogsDetailPanel, { downloadFile } from "@/components/AuditLogsDetailPanel";
 import { riskStyle } from "@/lib/riskStyle";
+import { matchesAuditFilters, screeningFailure } from "@/lib/screeningFailure";
+import { auditCsv, auditJson } from "@/lib/historyExport";
+import { UnscreenedPill } from "@/components/verdict/Unscreened";
 import { DecisionPill } from "@/components/verdict/DecisionPill";
 import { EmptyState } from "@/components/EmptyState";
 import { serverLabel, useAnalysisHistory, type AnalysisRecord } from "@/lib/analysisHistory";
 
 const ITEMS_PER_PAGE = 10;
-
-const csvCell = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""').replace(/\r?\n/g, " ")}"`;
 
 export default function AuditLogsPage() {
   const history = useAnalysisHistory();
@@ -30,18 +31,10 @@ export default function AuditLogsPage() {
   const [currentPage, setCurrentPage] = useState(1);
   const [selected, setSelected] = useState<AnalysisRecord | null>(null);
 
-  const filteredLogs = useMemo(() => {
-    const q = searchTerm.toLowerCase();
-    return history.filter((log) => {
-      const matchesSearch =
-        !q ||
-        log.id.toLowerCase().includes(q) ||
-        serverLabel(log.server).toLowerCase().includes(q) ||
-        log.input.toLowerCase().includes(q) ||
-        log.signals.some((s) => s.name.toLowerCase().includes(q));
-      return matchesSearch && (riskFilter === "all" || log.status === riskFilter) && (decisionFilter === "all" || log.decision === decisionFilter);
-    });
-  }, [history, searchTerm, riskFilter, decisionFilter]);
+  const filteredLogs = useMemo(
+    () => history.filter((log) => matchesAuditFilters(log, { search: searchTerm, risk: riskFilter, decision: decisionFilter })),
+    [history, searchTerm, riskFilter, decisionFilter],
+  );
 
   const totalPages = Math.max(1, Math.ceil(filteredLogs.length / ITEMS_PER_PAGE));
   const page = Math.min(currentPage, totalPages);
@@ -54,13 +47,9 @@ export default function AuditLogsPage() {
     }
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
     if (format === "json") {
-      downloadFile(`guardianmesh-audit-${stamp}.json`, JSON.stringify(filteredLogs, null, 2), "application/json");
+      downloadFile(`guardianmesh-audit-${stamp}.json`, auditJson(filteredLogs), "application/json");
     } else {
-      const header = ["id", "timestamp", "decision", "status", "risk_score", "confidence", "category", "server", "indicators", "content"];
-      const rows = filteredLogs.map((r) =>
-        [r.id, r.timestamp, r.decision, r.status, r.riskScore, r.confidence, r.category, r.server ?? "", r.signals.map((s) => s.name).join("; "), r.input].map(csvCell).join(","),
-      );
-      downloadFile(`guardianmesh-audit-${stamp}.csv`, [header.join(","), ...rows].join("\n"), "text/csv");
+      downloadFile(`guardianmesh-audit-${stamp}.csv`, auditCsv(filteredLogs), "text/csv");
     }
     toast.success(`Exported ${filteredLogs.length} entries`);
   };
@@ -108,6 +97,7 @@ export default function AuditLogsPage() {
               <SelectItem value="LOW RISK">Low</SelectItem>
               <SelectItem value="MEDIUM RISK">Medium</SelectItem>
               <SelectItem value="HIGH RISK">High</SelectItem>
+              <SelectItem value="unscreened">Screening failed</SelectItem>
             </SelectContent>
           </Select>
           <Select value={decisionFilter} onValueChange={(v) => { setDecisionFilter(v); setCurrentPage(1); }}>
@@ -144,28 +134,37 @@ export default function AuditLogsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {paginatedLogs.map((log) => (
+                  {paginatedLogs.map((log) => {
+                    const failure = screeningFailure(log);
+                    return (
                     <tr key={log.id} tabIndex={0} onClick={() => setSelected(log)} onKeyDown={(e) => e.key === "Enter" && setSelected(log)} className="border-b border-border/30 hover:bg-accent/20 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal/50">
                       <td className="px-4 py-3 font-mono text-xs text-muted-foreground whitespace-nowrap">{new Date(log.timestamp).toLocaleString()}</td>
                       <td className="px-4 py-3">
-                        <span className="whitespace-nowrap"><DecisionPill decision={log.decision} /></span>
+                        <span className="whitespace-nowrap">{failure ? <UnscreenedPill failure={failure} /> : <DecisionPill decision={log.decision} />}</span>
                       </td>
                       <td className="px-4 py-3 text-xs">
-                        {log.status !== "SAFE" ? (
+                        {failure ? (
+                          <span className={`whitespace-nowrap font-medium ${riskStyle(failure.band).text}`}>{failure.headline}</span>
+                        ) : log.status !== "SAFE" ? (
                           <Badge variant="outline" className="text-[10px] border-border/50">{log.category}</Badge>
                         ) : (
                           <span className="text-muted-foreground">—</span>
                         )}
                       </td>
                       <td className="px-4 py-3">
-                        <Badge className={`text-[10px] font-mono bg-transparent ${riskStyle(log.status).ring} ${riskStyle(log.status).text}`} variant="outline">
-                          {log.riskScore}
-                        </Badge>
+                        {failure ? (
+                          <span className="text-muted-foreground" title="Not measured">—</span>
+                        ) : (
+                          <Badge className={`text-[10px] font-mono bg-transparent ${riskStyle(log.status).ring} ${riskStyle(log.status).text}`} variant="outline">
+                            {log.riskScore}
+                          </Badge>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-xs text-foreground font-mono whitespace-nowrap">{serverLabel(log.server)}</td>
                       <td className="px-4 py-3 text-xs text-muted-foreground max-w-md truncate">{log.input}</td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

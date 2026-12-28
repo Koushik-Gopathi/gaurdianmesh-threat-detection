@@ -8,9 +8,10 @@ import { createHistoryStore, type AnalysisRecord } from "./historyStore";
 import { STORAGE_KEY } from "./localStorageBackend";
 import { prepareImport, type ImportResult } from "./historyImport";
 import { selectBackend } from "./selectBackend";
-import { MCP_SERVER_LABELS } from "./mcpServers";
+import { serverLabel } from "./mcpServers";
 
 export type { AnalysisRecord };
+export { serverLabel };
 
 const store = createHistoryStore(selectBackend());
 
@@ -42,8 +43,4 @@ export function importHistory(text: string): ImportResult {
 /** Newest first. */
 export function useAnalysisHistory(): AnalysisRecord[] {
   return useSyncExternalStore(store.subscribe, store.list, () => []);
-}
-
-export function serverLabel(server: string | undefined) {
-  return server ? `${(MCP_SERVER_LABELS as Record<string, string>)[server] ?? server} MCP` : "Unspecified";
 }

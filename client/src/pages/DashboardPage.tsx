@@ -24,6 +24,8 @@ import type { RiskStatus } from "../threatEngine";
 import { DETECTOR_COUNT } from "../threatEngine";
 import { computeDashboardStats } from "@/lib/dashboardStats";
 import { riskStyle } from "@/lib/riskStyle";
+import { screeningFailure } from "@/lib/screeningFailure";
+import { UnscreenedPill } from "@/components/verdict/Unscreened";
 import { DecisionPill } from "@/components/verdict/DecisionPill";
 import { EmptyState } from "@/components/EmptyState";
 
@@ -240,24 +242,31 @@ export default function DashboardPage() {
                 <p className="text-xs text-muted-foreground py-8 text-center">Analyses you run will appear here, newest first.</p>
               ) : (
                 <div className="space-y-1.5 max-h-[340px] overflow-y-auto">
-                  {history.slice(0, 12).map((r) => (
+                  {history.slice(0, 12).map((r) => {
+                    const failure = screeningFailure(r);
+                    return (
                     <Link key={r.id} href={`/threat-report?id=${r.id}`}>
                       <div tabIndex={0} className="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-accent/30 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/50">
                         <span className="text-[11px] font-mono text-muted-foreground w-[72px] shrink-0">{new Date(r.timestamp).toLocaleTimeString()}</span>
-                        <span className="hidden shrink-0 sm:inline-flex"><DecisionPill decision={r.decision} /></span>
+                        <span className="hidden shrink-0 sm:inline-flex">{failure ? <UnscreenedPill failure={failure} /> : <DecisionPill decision={r.decision} />}</span>
                         <div className="flex-1 min-w-0">
                           <p className="text-[11px] text-foreground truncate">
                             <span className="font-medium">{serverLabel(r.server)}</span>
                             <span className="text-muted-foreground"> · {r.input.slice(0, 80)}</span>
                           </p>
-                          {r.status !== "SAFE" && <p className="text-[10px] text-muted-foreground truncate">{r.signals[0]?.name}</p>}
+                          {failure ? (
+                            <p className={`text-[10px] truncate ${riskStyle(failure.band).text}`}>{failure.label} · {failure.headline}</p>
+                          ) : (
+                            r.status !== "SAFE" && <p className="text-[10px] text-muted-foreground truncate">{r.signals[0]?.name}</p>
+                          )}
                         </div>
-                        <Badge variant="outline" className={`text-[10px] shrink-0 ${riskBadgeClass(r)}`}>
-                          {r.riskScore}
+                        <Badge variant="outline" className={`text-[10px] shrink-0 ${failure ? "text-muted-foreground" : riskBadgeClass(r)}`}>
+                          {failure ? "—" : r.riskScore}
                         </Badge>
                       </div>
                     </Link>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </CardContent>

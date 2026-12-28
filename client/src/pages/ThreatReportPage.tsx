@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { getAnalysis, serverLabel, useAnalysisHistory } from "@/lib/analysisHistory";
 import { findSpans, segment } from "@/lib/highlight";
+import { screeningFailure } from "@/lib/screeningFailure";
 import { EmptyState } from "@/components/EmptyState";
 import { ScanVerdictCard } from "@/components/verdict/ScanVerdictCard";
 
@@ -52,6 +53,8 @@ export default function ThreatReportPage() {
     );
   }
 
+  const failure = screeningFailure(report);
+
   return (
     <div className="mx-auto max-w-6xl">
       <motion.header initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25 }} className="mb-6">
@@ -66,14 +69,16 @@ export default function ThreatReportPage() {
           <Card className="border-border/50 bg-card/60">
             <CardContent className="p-5">
               <p className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">Assessment</p>
-              <p className="text-sm leading-relaxed text-foreground">{report.explanation}</p>
+              <p className="text-sm leading-relaxed text-foreground">
+                {failure ? `${failure.headline}. ${failure.detail}` : report.explanation}
+              </p>
             </CardContent>
           </Card>
 
           <Card className="border-border/50 bg-card/60">
             <CardContent className="p-5">
               <p className="mb-3 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                {segments.length > 0 ? "What triggered the score" : "Analysed content"}
+                {failure ? "Content that was not screened" : segments.length > 0 ? "What triggered the score" : "Analysed content"}
               </p>
               <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border/30 bg-background/40 p-4 font-mono text-xs leading-relaxed text-muted-foreground">
                 {segments.length > 0

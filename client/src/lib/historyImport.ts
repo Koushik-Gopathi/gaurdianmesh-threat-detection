@@ -18,6 +18,13 @@ export type ImportResult =
     }
   | { ok: false; message: string };
 
+/** Puts back the placeholder verdict that export nulled, as the proxy recorded it. */
+function restorePlaceholder(r: AnalysisRecord): AnalysisRecord {
+  if (!r.screeningError || r.riskScore !== null) return r;
+  const status = r.enforced === "blocked" ? "HIGH RISK" : "SAFE";
+  return { ...r, riskScore: 0, confidence: 0, category: "No Threat", status };
+}
+
 const plural = (n: number) => `scan${n === 1 ? "" : "s"}`;
 const reject = (why: string): ImportResult => ({
   ok: false,
@@ -33,7 +40,8 @@ function isRecord(v: unknown): v is AnalysisRecord {
     typeof r.input === "string" &&
     typeof r.timestamp === "string" &&
     !Number.isNaN(Date.parse(r.timestamp)) &&
-    typeof r.riskScore === "number" &&
+    // Exports write a failed screening's placeholder score as null.
+    (typeof r.riskScore === "number" || (r.screeningError === true && r.riskScore === null)) &&
     Array.isArray(r.signals)
   );
 }
@@ -57,7 +65,7 @@ export function prepareImport(
   const seen = new Set(existing.map((r) => r.id));
   const fresh: AnalysisRecord[] = [];
   let skipped = 0;
-  for (const r of parsed as AnalysisRecord[]) {
+  for (const r of (parsed as AnalysisRecord[]).map(restorePlaceholder)) {
     if (seen.has(r.id)) skipped++;
     else {
       seen.add(r.id);

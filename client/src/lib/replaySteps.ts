@@ -25,6 +25,7 @@ const WARN = riskStyle("MEDIUM RISK").stroke;
 const DANGER = riskStyle("HIGH RISK").stroke;
 
 export function buildReplaySteps(r: AnalysisRecord, serverName: string): ReplayStep[] {
+  if (r.screeningError) return [];
   const decoded = r.signals.some((s) => s.layer === "decoded");
   const steps: ReplayStep[] = [
     {

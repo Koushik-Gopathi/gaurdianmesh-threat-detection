@@ -16,3 +16,7 @@ export const MCP_SERVER_LABELS: Record<McpServer, string> = LABELS;
 
 /** In display order. */
 export const MCP_SERVER_IDS = Object.keys(LABELS) as McpServer[];
+
+export function serverLabel(server: string | undefined) {
+  return server ? `${(MCP_SERVER_LABELS as Record<string, string>)[server] ?? server} MCP` : "Unspecified";
+}
