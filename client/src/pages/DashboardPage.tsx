@@ -49,7 +49,7 @@ function StatCard({ icon: Icon, value, sub, color }: { icon: React.ElementType; 
   );
 }
 
-function TrustScoreGauge({ score, band }: { score: number; band: RiskStatus }) {
+function TrustScoreGauge({ score, band }: { score: number | null; band: RiskStatus }) {
   const circumference = 2 * Math.PI * 40;
   return (
     <div className="relative w-28 h-28 shrink-0">
@@ -64,12 +64,12 @@ function TrustScoreGauge({ score, band }: { score: number; band: RiskStatus }) {
           strokeWidth="8"
           strokeLinecap="round"
           strokeDasharray={circumference}
-          strokeDashoffset={circumference - (score / 100) * circumference}
+          strokeDashoffset={circumference - ((score ?? 0) / 100) * circumference}
           className="transition-all duration-1000"
         />
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center">
-        <span className="text-2xl font-display font-bold text-foreground">{score}</span>
+        <span className="text-2xl font-display font-bold text-foreground">{score ?? "—"}</span>
         <span className="text-[10px] text-muted-foreground uppercase tracking-wider">Trust</span>
       </div>
     </div>
@@ -100,7 +100,7 @@ export default function DashboardPage() {
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
         <div>
           <h1 className="font-display text-2xl font-bold text-foreground">Security Operations Center</h1>
-          <p className="text-sm text-muted-foreground mt-1">Computed from {history.length} analyzed interaction{history.length === 1 ? "" : "s"} in this browser</p>
+          <p className="text-sm text-muted-foreground mt-1">Computed from {history.length - stats.screeningFailures} analyzed interaction{history.length - stats.screeningFailures === 1 ? "" : "s"} in this browser</p>
         </div>
         <div className="flex items-center gap-3 text-xs text-muted-foreground">
           <div className="w-2 h-2 rounded-full bg-teal animate-pulse" />
@@ -112,6 +112,15 @@ export default function DashboardPage() {
           )}
         </div>
       </div>
+
+      {stats.screeningFailures > 0 && (
+        <Card role="alert" className="bg-amber/10 border-amber/30 mb-5">
+          <CardContent className="p-4 text-sm text-foreground">
+            {stats.screeningFailures} interaction{stats.screeningFailures === 1 ? "" : "s"} could not be screened because
+            the engine failed. They are left out of the scores and threat figures below.
+          </CardContent>
+        </Card>
+      )}
 
       {history.length === 0 && (
         <Card className="bg-card/60 border-border/50 mb-5">

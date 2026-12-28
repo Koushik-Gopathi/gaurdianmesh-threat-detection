@@ -33,6 +33,7 @@ export interface HistoryBackend {
 }
 
 export interface HistoryStore {
+  /** Throws if a shared backend (one with `update`) cannot be written: nothing is saved. */
   save(analysis: ThreatAnalysis, input: string, meta?: RecordMeta): AnalysisRecord;
   get(id: string | null | undefined): AnalysisRecord | undefined;
   /** Newest first. Same array reference until the history changes. */
@@ -96,15 +97,10 @@ export function createHistoryStore(
       };
       const add = (current: AnalysisRecord[]) => [record, ...current].slice(0, max);
       if (backend.update) {
-        try {
-          cache = backend.update(add);
-          notify();
-          return record;
-        } catch {
-          /* fall through to the in-memory path */
-        }
-      }
-      write(add(list()));
+        // No fallback: persisting our cached list would overwrite other processes' records.
+        cache = backend.update(add);
+        notify();
+      } else write(add(list()));
       return record;
     },
     get: (id) => (id ? list().find((r) => r.id === id) : undefined),

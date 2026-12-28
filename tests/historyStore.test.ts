@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { analyzeThreat } from "../client/src/threatEngine";
 import { createHistoryStore, createMemoryBackend } from "../client/src/lib/historyStore";
+import { createInteractionRecorder } from "../server/proxy/recordInteractions";
 
 const scan = (text: string) => analyzeThreat(text);
 
@@ -65,5 +66,37 @@ describe("history store", () => {
     const store = fresh();
     store.save(scan("a"), "a");
     expect(store.list()).toBe(store.list());
+  });
+});
+
+describe("a failed shared write", () => {
+  const failing = () => {
+    const persist = vi.fn();
+    const store = createHistoryStore({
+      load: () => [],
+      persist,
+      update: () => {
+        throw new Error("lock timed out");
+      },
+    });
+    return { store, persist };
+  };
+
+  it("surfaces instead of overwriting newer records with a cached snapshot", () => {
+    const { store, persist } = failing();
+    store.list();
+    expect(() => store.save(scan("a"), "a")).toThrow("lock timed out");
+    expect(persist).not.toHaveBeenCalled();
+    expect(store.list()).toEqual([]);
+  });
+
+  it("reaches the proxy recorder's failure log", () => {
+    const log = vi.fn();
+    const record = createInteractionRecorder(failing().store, { upstream: "gh", log });
+    record(
+      { decision: "allow", direction: "request", interactionId: "gm-1", reason: "r", analysis: scan("a") },
+      { direction: "request", content: "a", id: "gm-1" },
+    );
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("lock timed out"));
   });
 });

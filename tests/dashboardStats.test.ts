@@ -118,3 +118,28 @@ describe("computeDashboardStats", () => {
     expect(computeDashboardStats([rec({ decision: "blocked" })], NOW).trustBand).toBe("HIGH RISK");
   });
 });
+
+describe("screening failures are not scans", () => {
+  // What the recorder writes when the engine throws: placeholder score 0, "No Threat".
+  const failedOpen = () => rec({ screeningError: true, category: "No Threat" });
+  const failedClosed = () => rec({ screeningError: true, category: "No Threat", status: "HIGH RISK", decision: "blocked" });
+
+  it("leaves every scored figure as if the placeholders were not there", () => {
+    const real = [
+      rec({ status: "HIGH RISK", decision: "blocked", riskScore: 90, category: "Injection" }),
+    ];
+    const clean = computeDashboardStats(real, NOW);
+    const noisy = computeDashboardStats([failedOpen(), failedClosed(), ...real, failedOpen()], NOW);
+    expect(noisy).toEqual({ ...clean, screeningFailures: 3 });
+    expect(noisy.trust).toBe(0);
+    expect(noisy.riskLevel).toBe("High");
+    expect(noisy.distribution.map((d) => d.name)).toEqual(["Injection"]);
+  });
+
+  it("reports no trust score at all during a total outage", () => {
+    const s = computeDashboardStats([failedOpen(), failedOpen()], NOW);
+    expect(s.trust).toBeNull();
+    expect(s.riskLevel).toBe("—");
+    expect(s.screeningFailures).toBe(2);
+  });
+});
