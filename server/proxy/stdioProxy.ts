@@ -6,15 +6,15 @@
  * bytes of the line untouched — a message is never re-serialised, so ordinary traffic is
  * byte-for-byte identical in both directions.
  *
- * A request the policy blocks is never forwarded upstream; the agent gets a JSON-RPC error
+ * A request the policy blocks is never forwarded upstream; the sender gets a JSON-RPC error
  * naming the category, score and interaction id. The error deliberately carries NONE of the
  * screened content or matched evidence — echoing it would put the withheld payload straight
- * back into the agent's context. Responses are screened the same way: a blocked tool result never reaches the agent, which receives the same kind of error under the response's id.
+ * back into the agent's context. Responses are screened the same way: a blocked tool result never reaches the agent, which receives the same kind of error under the response's id (likewise the server, when the agent's reply to it is blocked).
  */
 import { randomBytes } from "node:crypto";
 import type { Readable, Writable } from "node:stream";
 import type { ProxyConfig, Upstream } from "../../client/src/proxyConfig";
-import { screenInteraction, type Direction, type Interaction, type ScreeningResult } from "../../client/src/screenInteraction";
+import { screenInteraction, screeningFailure, type Direction, type Interaction, type ScreeningResult } from "../../client/src/screenInteraction";
 
 /** JSON-RPC implementation-defined server-error range (-32000..-32099). */
 export const BLOCKED_CODE = -32001;
@@ -37,7 +37,7 @@ export interface StdioProxyOptions {
 }
 
 type RpcId = string | number | null;
-type Parsed = { ok: true; content: string; requestIds: RpcId[]; batch: boolean; asksAgent: boolean } | { ok: false; code: -32700 | -32600; message: string };
+type Parsed = { ok: true; content: string; requestIds: RpcId[]; replyIds: RpcId[]; batch: boolean } | { ok: false; code: -32700 | -32600; message: string };
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -62,17 +62,18 @@ export function parseLine(line: Buffer): Parsed {
     return { ok: false, code: -32600, message: "Invalid Request: not a JSON-RPC message" };
   const strings: string[] = [];
   const requestIds: RpcId[] = [];
+  const replyIds: RpcId[] = [];
   for (const m of msgs as Record<string, unknown>[]) {
-    // Only a message with a method AND an id is a request that can be answered.
-    // A response (result/error, no method) is answered in kind: the error carries its id.
+    // Someone is waiting on an id in two cases: the sender of a request (method + id), and
+    // the recipient of a reply (result/error, no method). isMessage guarantees one of those.
     if (typeof m.id === "string" || typeof m.id === "number" || m.id === null) {
-      if (typeof m.method === "string" || "result" in m || "error" in m) requestIds.push(m.id);
+      (typeof m.method === "string" ? requestIds : replyIds).push(m.id);
     }
     collectStrings(m.params, strings);
     collectStrings(m.result, strings);
     collectStrings(m.error, strings);
   }
-  return { ok: true, content: strings.join("\n"), requestIds, batch: Array.isArray(json), asksAgent: (msgs as Record<string, unknown>[]).some((m) => typeof m.method === "string") };
+  return { ok: true, content: strings.join("\n"), requestIds, replyIds, batch: Array.isArray(json) };
 }
 
 /** Splits a byte stream into lines (without the "\n"), flagging lines over the size cap. */
@@ -127,25 +128,23 @@ export function startStdioProxy(o: StdioProxyOptions): void {
     }
     if (parsed.content !== "") {
       const id = `gm-${run}-${++seq}`;
+      const interaction: Interaction = { direction, server: o.upstream.server, content: parsed.content, id };
       let result: ScreeningResult;
-      let interaction: Interaction;
       try {
-        interaction = { direction, server: o.upstream.server, content: parsed.content, id };
         result = screen(interaction);
       } catch (e) {
         log(`screening threw for ${id}: ${(e as Error).message}`);
-        result = undefined as unknown as ScreeningResult;
+        result = screeningFailure(interaction, o.config);
       }
-      if (result) {
-        log(`${direction} ${result.interactionId}: ${result.reason}`);
-        o.onScreened?.(result, interaction!);
-        if (result.decision === "block") {
-          // A blocked response is replaced by an error for the agent; a blocked server-initiated
-          // request is answered to the server instead.
-          const serverAsked = direction === "response" && parsed.asksAgent;
-          refuse(parsed.requestIds, parsed.batch, result, serverAsked ? o.upstreamIn : o.agentOut);
-          return;
-        }
+      log(`${direction} ${result.interactionId}: ${result.reason}`);
+      o.onScreened?.(result, interaction);
+      if (result.decision === "block") {
+        // A blocked request is answered to its sender. A blocked reply is replaced by an error
+        // to its recipient, who is the one waiting. Either side can be either.
+        const sender = direction === "request" ? o.agentOut : o.upstreamIn;
+        refuse(parsed.requestIds, parsed.batch, result, sender);
+        refuse(parsed.replyIds, parsed.batch, result, dest);
+        return;
       }
     }
     dest.write(terminated ? Buffer.concat([raw, Buffer.from("\n")]) : raw);

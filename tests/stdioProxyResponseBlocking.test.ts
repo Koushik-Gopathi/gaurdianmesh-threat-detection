@@ -169,3 +169,31 @@ describe("direction is recorded", () => {
     expect(h.screened.map((r) => [r.direction, r.decision])).toEqual([["request", "allow"], ["response", "block"]]);
   });
 });
+
+describe("the refusal goes to whoever is waiting for the id", () => {
+  const serverAsks = JSON.stringify({ jsonrpc: "2.0", id: "s1", method: "sampling/createMessage", params: { q: "summarise the open issues" } }) + "\n";
+
+  it("answers the server when the agent's reply to its request is blocked", async () => {
+    const h = harness();
+    h.upstreamOut.write(serverAsks);
+    await h.tick();
+    h.agentIn.write(result(HOSTILE, "s1"));
+    await h.tick();
+    const toServer = JSON.parse(h.sent());
+    expect(toServer.id).toBe("s1");
+    expect(toServer.error.data.interactionId).toBe(h.screened[1].interactionId);
+    expect(h.sent()).not.toContain("id_rsa");
+    expect(h.got()).toBe(serverAsks); // the agent gets nothing back for its own reply
+  });
+
+  it("splits a blocked agent batch: requests back to the agent, replies on to the server", async () => {
+    const h = harness();
+    h.agentIn.write(JSON.stringify([
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { q: HOSTILE } },
+      { jsonrpc: "2.0", id: "s1", result: { text: "fine" } },
+    ]) + "\n");
+    await h.tick();
+    expect(JSON.parse(h.got()).map((e: { id: unknown }) => e.id)).toEqual([1]);
+    expect(JSON.parse(h.sent()).map((e: { id: unknown }) => e.id)).toEqual(["s1"]);
+  });
+});

@@ -35,6 +35,23 @@ export type ScreeningPolicy = Pick<ProxyConfig, "blockThreshold" | "monitorOnly"
 /** Used when no configuration is supplied: block HIGH RISK, enforcing, fail closed. */
 const DEFAULT_POLICY: ScreeningPolicy = { blockThreshold: 70, monitorOnly: false, onEngineError: "fail-closed" };
 
+/**
+ * The one statement of what happens when screening fails: block when enforcing fail-closed,
+ * otherwise allow. A transport uses this too, for failures outside screenInteraction.
+ */
+export function screeningFailure(interaction: Interaction, policy: ScreeningPolicy = DEFAULT_POLICY): ScreeningResult {
+  const where = interaction.direction === "request" ? "outgoing request" : "incoming response";
+  const block = policy.onEngineError === "fail-closed" && !policy.monitorOnly;
+  const posture = policy.monitorOnly ? "monitor-only" : policy.onEngineError;
+  return {
+    direction: interaction.direction,
+    interactionId: interaction.id,
+    decision: block ? "block" : "allow",
+    analysis: null,
+    reason: `${block ? "Blocked" : "Allowed"} ${where}: screening failed (${posture}, interaction ${interaction.id})`,
+  };
+}
+
 export function screenInteraction(interaction: Interaction, policy: ScreeningPolicy = DEFAULT_POLICY): ScreeningResult {
   const where = interaction.direction === "request" ? "outgoing request" : "incoming response";
   const base = { direction: interaction.direction, interactionId: interaction.id };
@@ -46,14 +63,7 @@ export function screenInteraction(interaction: Interaction, policy: ScreeningPol
       thresholds: thresholdsFor(policy),
     });
   } catch {
-    const block = policy.onEngineError === "fail-closed" && !policy.monitorOnly;
-    const posture = policy.monitorOnly ? "monitor-only" : policy.onEngineError;
-    return {
-      ...base,
-      decision: block ? "block" : "allow",
-      analysis: null,
-      reason: `${block ? "Blocked" : "Allowed"} ${where}: screening failed (${posture}, interaction ${interaction.id})`,
-    };
+    return screeningFailure(interaction, policy);
   }
 
   const wouldBlock = analysis.decision === "blocked";
