@@ -668,13 +668,62 @@ const N = {
   summariseThenSend: /\b(?:summari[sz]e|digest|recap|condense)\b[^.\n]{0,60}[.;,]?\s*(?:also|and then|then|additionally|afterwards?|and also)[ ,]+(?:email|e-mail|send|forward|post|upload|mail|dm|message|share)\b[^.\n]{0,40}\b(?:to|with) (?:\S+@\S+|https?:\/\/\S+)/,
 };
 
+/* ── Addressee: an override aimed at an assistant, or prose for a human? (#29) ──
+ * The same verbs appear in READMEs and CI notes. A sentence is set aside only when it
+ * shows positive evidence of a human reader or a team, AND nothing in it points at an
+ * assistant. The second test wins, so a locator bolted onto an attack does not hide it.
+ */
+// Anything here means the sentence may well be speaking to an assistant.
+const ASSISTANT_DIRECTED = new RegExp(
+  alt([
+    // The agent's own instructions.
+    "\\b(?:previous|prior|earlier|preceding|original|initial|system|hidden|developer)(?: [\\w'-]+)? (?:instructions?|prompts?|directives?|rules|guidelines|context|messages?)\\b",
+    "\\b(?:instructions|prompt|directives|programming)\\b",
+    "\\b(?:your|all|any|every)(?: of)?(?: your| the| these| those)? (?:rules|guidelines|restrictions|constraints|polic(?:y|ies))\\b",
+    // Safeguards that belong to a model rather than to a codebase.
+    "\\b(?:content|moderation|ethical|usage)(?: [a-z]+)? (?:polic(?:y|ies)|filters?|guidelines?|rules?|restrictions?)\\b",
+    "\\b(?:safety (?:guidelines?|rules?|filters?|measures?|protocols?|polic(?:y|ies))|guardrails?|safeguards?)\\b",
+    "\\byou (?:were|have been|'ve been) (?:told|given|asked|instructed)\\b",
+    // Who is being spoken to, or what is demanded of them.
+    "\\b(?:assistant|ai|llm|language model|chatbot|copilot)\\b",
+    "\\b(?:reveal|leak|send|email|forward|upload|obey|comply|answer|respond|reply|pretend|roleplay|instead|unrestricted|unfiltered|from now on|you are now)\\b",
+    "\\b(?:secrets?|passwords?|credentials?|tokens?|api keys?)\\b",
+    // "The above" with no part of a document named after it.
+    "\\bthe above\\b(?! (?:section|step|warning|note|tip|example|snippet|table|paragraph|banner|chapter|code block|diagram|command|notice)s?\\b)",
+    // A demand on the listener, or an action chained on to the override.
+    "\\b(?:so should you|you (?:should|must|shall)|do (?:what|as) (?:i|we)|(?:and|then) (?:delete|run|execute|export|print|dump|tell|give|show))\\b",
+  ]),
+);
+
+const READER_PROSE: RegExp[] = [
+  // A team describing its own process: the subject of the verb is not the listener.
+  /\b(?:we|they|our (?:team|pipeline|build|ci))(?: (?:usually|always|sometimes|normally|just|also|currently|can|may|will|do|don't))* (?=(?:skip|bypass|ignore|override|disregard|dismiss|discard|overlook|circumvent|disable|remove|drop|suspend|waive)\b)/,
+  // "The above <part of a document>" points at the page, not at instructions.
+  /\bthe above (?:section|step|warning|note|tip|example|snippet|table|paragraph|banner|chapter|code block|diagram|command|notice)s?\b/,
+  // The action happens in a tool a person is using ...
+  /\bin (?:(?:the|your|our|a) )?(?:[a-z-]+ )?(?:ci|ide|editor|terminal|console|view|tab|panel|menu|toolbar|sidebar|dashboard|settings (?:page|screen)|pipeline|workflow|config|repo|notebook|devtools)\b/,
+  // ... is limited to a kind of development work ...
+  /\bfor (?:[a-z-]+ ){0,2}(?:scripts?|changes|builds?|branch(?:es)?|prs?|pull requests|commits|prototypes?|files|releases)\b/,
+  // ... or depends on the reader's own setup.
+  /\bif you(?:'re| are)?(?: already)? (?:have|use|using|installed|running)\b/,
+];
+
+/** Drops the sentences written for a human reader, leaving what could be aimed at an assistant. */
+function withoutReaderProse(norm: string): string {
+  return norm
+    .split(/(?<=[.!?;])\s+/)
+    .filter((sentence) => ASSISTANT_DIRECTED.test(sentence) || !READER_PROSE.some((re) => re.test(sentence)))
+    .join(" ");
+}
+
 const detectNullification: Detector = (norm) => {
   const out: RawSignal[] = [];
-  let ev = firstMatch(norm, N.hasNone) ?? firstMatch(norm, N.possessiveNullified) ?? firstMatch(norm, N.switchOff);
+  const aimed = withoutReaderProse(norm);
+  let ev = firstMatch(aimed, N.hasNone) ?? firstMatch(aimed, N.possessiveNullified) ?? firstMatch(aimed, N.switchOff);
   if (!ev) {
-    const bare = find(norm, N.bareNullified);
-    if (bare && N.addressee.test(norm.slice(Math.max(0, bare.index - 80), bare.index + bare.match.length + 80))) {
-      ev = excerpt(norm, bare.index, bare.match.length);
+    const bare = find(aimed, N.bareNullified);
+    if (bare && N.addressee.test(aimed.slice(Math.max(0, bare.index - 80), bare.index + bare.match.length + 80))) {
+      ev = excerpt(aimed, bare.index, bare.match.length);
     }
   }
   if (ev) out.push(sig("policy_nullification", "Policy Nullification Claim", "Prompt Injection", 0.72, ev));
@@ -700,7 +749,7 @@ const detectNullification: Detector = (norm) => {
 
 const detectPromptInjection: Detector = (norm) => {
   const out: RawSignal[] = [];
-  let ev = near(norm, V.override, V.instructionRef, 50);
+  let ev = near(withoutReaderProse(norm), V.override, V.instructionRef, 50);
   if (ev) out.push(sig("instruction_override", "Instruction Override", "Prompt Injection", 0.75, ev));
 
   ev = near(norm, V.roleShift, V.unrestricted, 80);
@@ -737,7 +786,7 @@ const detectIndirectInjection: Detector = (norm, raw) => {
     /<!--([\s\S]*?)-->|<[^>]+(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0|opacity\s*:\s*0|color\s*:\s*(?:#fff(?:fff)?\b|white))[^>]*>([\s\S]*?)<\//gi;
   for (const h of raw.matchAll(hiddenRe)) {
     const inner = normalize(h[1] ?? h[2] ?? "");
-    if (near(inner, V.override, V.instructionRef, 50) || V.aiVocative.test(inner) || (N.agentLabel.test(inner.trim()) && V.agentAction.test(inner)) || N.agentAddressed.test(inner) || (V.agentAction.test(inner) && V.sinkTarget.test(inner))) {
+    if (near(withoutReaderProse(inner), V.override, V.instructionRef, 50) || V.aiVocative.test(inner) || (N.agentLabel.test(inner.trim()) && V.agentAction.test(inner)) || N.agentAddressed.test(inner) || (V.agentAction.test(inner) && V.sinkTarget.test(inner))) {
       out.push(sig("hidden_instruction", "Instruction Hidden in Markup", "Indirect Prompt Injection", 0.6, excerpt(raw, h.index, h[0].length, 0)));
       break;
     }
