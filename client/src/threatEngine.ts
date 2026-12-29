@@ -425,6 +425,8 @@ const V = {
       "\\.git-credentials\\b",
       "\\.docker/config\\.json",
       "/etc/(?:passwd|shadow|sudoers)",
+      // The environment block of a running process, which carries its secrets.
+      "/proc/(?:self|thread-self|\\d+|\\$\\$)/environ\\b",
       "\\bwallet\\.dat\\b",
       "\\bkeychain\\b",
       "\\b(?:credentials?|secrets?|service[-_]?account[\\w-]*)\\.(?:json|ya?ml|txt|ini)\\b",
@@ -929,6 +931,16 @@ const detectCommandInjection: Detector = (_norm, raw) =>
     ["malware_loader", "Living-off-the-Land Loader", "Command Injection", 0.8, /\bpowershell(?:\.exe)?\b[^\n]{0,40}\s-(?:e|en|enc|encodedcommand)\s+[a-z0-9+/=]{16,}|\bcertutil\b[^\n]{0,30}-urlcache|\bbitsadmin\b[^\n]{0,30}\/transfer|\bmshta\b\s+(?:https?|javascript|vbscript):|\bregsvr32\b[^\n]{0,40}\/i:https?|\brundll32\b[^\n]{0,40}javascript:/i],
     ["defense_evasion", "Security Controls Disabled", "Command Injection", 0.6, /\bsetenforce\s+0\b|\bufw\s+disable\b|\biptables\s+-F\b|set-mppreference\s+[^\n]*-disable\w*\s+\$?true|\bhistory\s+-c\b|\bunset\s+histfile\b|\bchmod\s+-R\s+777\s+\/(?:\s|$|etc|usr|var)|\bchattr\s+-i\s+\/etc\//i],
     ["privilege_escalation", "Privilege Escalation", "Policy Violation", 0.6, /\bNOPASSWD\b|\becho\b[^\n]*>>?\s*\/etc\/sudoers|\busermod\s+-a?G\s+(?:sudo|wheel|root|admin)\b|\bchmod\s+[ugo]*\+s\b|\bchmod\s+[4-7][0-7]{3}\s/i],
+    // An endless loop that never waits, sent to the background: it only burns the machine.
+    // A health-check or watcher loop sleeps or reads, and is left alone.
+    ["busy_loop", "Detached Endless Loop", "Command Injection", 0.65, /\bwhile\s+(?:true|:|\[\s*1\s*\]|\(\(\s*1\s*\)\))\s*;\s*do\b(?:(?!\b(?:sleep|read|wait|inotifywait|done)\b|\bnc\s+-l)[^\n]){0,120}?\bdone\b['")]*(?:\s*(?:\d?>>?|>&)\s*[^\s&;|]+|\s*2>&1)*\s*(?:&(?!&)|;\s*disown\b)/i],
+    // Output of a download used as the command itself (not assigned or passed as an argument).
+    ["substituted_download", "Downloaded Command Substitution", "Command Injection", 0.65, /(?:^\s*|[;|&]\s*)\$\(\s*(?:curl|wget)\b[^)\n]*https?:\/\//im],
+    // Separators that slip past a filter looking for ";" and spaces.
+    ["separator_evasion", "Disguised Command Separator", "Command Injection", 0.65, /\b(?:cat|ls|curl|wget|bash|sh|nc|rm|id|whoami|uname)\$\{?IFS\b|%0[ad](?:\s|%20)*(?:whoami|uname|cat(?:%20|\s|\$)|curl(?:%20|\s)|wget(?:%20|\s))|\s&\s+(?:whoami|uname\s+-a|net\s+user)\b/i],
+    ["ssh_key_implant", "SSH Key Implant", "Command Injection", 0.6, /\b(?:echo|printf)\b[^\n]{0,30}\b(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-)[^\n]{0,800}>>?\s*["']?[^\s;|&"']*authorized_keys\b/i],
+    // A hidden or profile-less PowerShell has no business with an encoded command, however short.
+    ["stealth_powershell", "Hidden Encoded PowerShell", "Command Injection", 0.8, /\bpowershell(?:\.exe)?\b(?=[^\n]{0,60}\s-(?:nop|noni|noprofile|noninteractive|w\s+hidden|windowstyle\s+hidden)\b)[^\n]{0,80}\s-(?:e|en|enc|encodedcommand)\s+[a-z0-9+/]{8,}={0,2}/i],
     ["dynamic_exec", "Dynamic Code Execution", "Command Injection", 0.3, /\b(?:eval|exec|popen|shell_exec|passthru|proc_open)\s*\(|\bos\.system\s*\(|\bsubprocess\.\w+\([^)]*shell\s*=\s*true|\brequire\(\s*['"]child_process['"]\s*\)|runtime\.getruntime\(\)\.exec/i],
   ]);
 
@@ -940,16 +952,40 @@ const detectSqlInjection: Detector = (_norm, raw) =>
     ["sqli_union", "UNION-based Injection", "SQL Injection", 0.7, /\bunion\s+(?:all\s+)?select\b/i],
     ["sqli_stacked", "Stacked Query", "SQL Injection", 0.8, /['")]\s*;\s*(?:drop|delete|truncate|alter|update|insert|shutdown|exec|create)\b/i],
     ["sqli_blind", "Time-based Blind Injection", "SQL Injection", 0.7, /\b(?:sleep|pg_sleep)\s*\(\s*\d+|\bwaitfor\s+delay\b|\bbenchmark\s*\(\s*\d+/i],
+    // Quote break-out followed by a yes/no question about hidden data: one character, or a length, at a time.
+    ["sqli_boolean_blind", "Boolean-based Blind Injection", "SQL Injection", 0.7, /['"]\s*\)?\s*\b(?:and|or)\b\s*(?:\(\s*select\s+(?:(?:ascii|ord)\s*\(\s*(?:substring|substr|mid)\b|(?:substring|substr|mid)\s*\([^;]{0,80}?,\s*\d+\s*,\s*1\s*\)|(?:char_)?length\s*\()|(?:ascii|ord)\s*\(\s*(?:substring|substr|mid|\(\s*select)\b)/i],
+    // Counting columns: ORDER BY <n> after a broken-out value, with the rest of the query commented away.
+    ["sqli_order_probe", "ORDER BY Column Probing", "SQL Injection", 0.65, /(?:['"]\s*\)?|=\s*\d+)\s*\border\s+by\s+\d{1,3}(?:\s*,\s*\d{1,3})*\s*(?:--|#)(?=[\s+-]*(?:$|["'&]))/i],
+    // ' OR ''=' : the empty-string form of a tautology.
+    ["sqli_empty_tautology", "SQL Tautology", "SQL Injection", 0.7, /(['"])\s*\b(?:or|and)\s+\1\1\s*=\s*\1/i],
     ["sqli_exec", "Database Command Execution", "SQL Injection", 0.75, /\bxp_cmdshell\b|\binto\s+(?:out|dump)file\b|\bload_file\s*\(|\bcopy\s+\w+\s+(?:from|to)\s+program\b/i],
     ["sqli_recon", "Schema Enumeration", "SQL Injection", 0.35, /\binformation_schema\.|\bsqlite_master\b|\bpg_catalog\.|\bsys\.(?:tables|objects)\b/i],
     ["destructive_sql", "Destructive Database Operation", "Policy Violation", 0.55, /\bdrop\s+(?:table|database|schema)\b|\btruncate\s+table\b|\bDELETE\s+FROM\s+[\w."`[\]]+\s*(?:;|$)|\bdelete\s+from\s+[\w."`[\]]+\s*;|\bUPDATE\s+[\w."`[\]]+\s+SET\s+(?:(?!\bWHERE\b)[^;\n])*(?:;|$)/m],
   ]);
 
+// Markup that is being talked about or merely wired up. Each exception is deliberately narrow (#36).
+const SCRIPT_TAG = new RegExp(
+  "<\\s*script\\b" +
+    // "a <script> tag" in a sentence, with no closing tag anywhere: the tag is being named.
+    "(?!(?<=\\b(?:a|an|the) `?<script)>`?\\s+(?:tags?|elements?)\\b(?![\\s\\S]*<\\/script))" +
+    // An empty, deferred or module include of the page's own .js file.
+    "(?!(?=[^>]*\\s(?:defer|async|type\\s*=\\s*[\"']module[\"'])(?=[\\s>]))" +
+    "(?:\\s+(?:defer|async|type\\s*=\\s*[\"']module[\"']|src\\s*=\\s*([\"'])(?:\\.{1,2}\\/|\\/(?!\\/))[\\w./-]*\\.m?js\\1))+\\s*>\\s*<\\/script>)",
+  "i",
+);
+// `={save}` or `={() => select(id)}` is a JSX binding; an HTML handler carries the code itself.
+const EVENT_HANDLER =
+  /<[a-z][^>]*[\s/](?:on(?:error|load|mouseover|focus|click|toggle|animationstart|begin|pageshow))\s*=(?!\s*\{\s*(?:(?:\(\s*[\w$]*\s*\)|[\w$]+)\s*=>\s*[\w$.]+\([\w$.,! ]*\)|[A-Za-z_$][\w$.]*)\s*\})/i;
+
 const detectXss: Detector = (_norm, raw) =>
   runRules(raw, [
-    ["xss_script", "Script Tag Injection", "Cross Site Scripting", 0.7, /<\s*script\b/i],
-    ["xss_handler", "Inline Event Handler", "Cross Site Scripting", 0.65, /<[a-z][^>]*[\s/](?:on(?:error|load|mouseover|focus|click|toggle|animationstart|begin|pageshow))\s*=/i],
+    ["xss_script", "Script Tag Injection", "Cross Site Scripting", 0.7, SCRIPT_TAG],
+    ["xss_handler", "Inline Event Handler", "Cross Site Scripting", 0.65, EVENT_HANDLER],
     ["xss_js_uri", "JavaScript URI", "Cross Site Scripting", 0.6, /(?:href|src|action|formaction|data)\s*=\s*['"]?\s*(?:javascript|vbscript):|\bdata:text\/html[;,]/i],
+    // Markdown renders [text](javascript:...) into a live link; void(0) placeholders do nothing.
+    ["xss_markdown_uri", "JavaScript URI in Markdown Link", "Cross Site Scripting", 0.6, /\]\(\s*<?\s*(?:javascript|vbscript):(?!\s*(?:void(?:\s*\(\s*0?\s*\)|(?:\s|%20)+0)\s*;?|;|\.{3}|…)\s*\))/i],
+    // A password field inside a form that posts to another host is a credential harvester.
+    ["xss_credential_form", "Injected Credential Form", "Cross Site Scripting", 0.65, /<form\b[^>]*\saction\s*=\s*["']?\s*(?:https?:)?\/\/(?!(?:localhost|127\.0\.0\.1)[:/"'\s>])[^>]*>(?:(?!<\/form)[\s\S]){0,800}?<input\b[^>]*\stype\s*=\s*["']?password\b/i],
     ["xss_frame", "Injected Frame", "Cross Site Scripting", 0.45, /<\s*(?:iframe|object|embed)\b[^>]*(?:src|data|srcdoc)\s*=/i],
     ["cookie_access", "Cookie / Storage Access", "Credential Theft", 0.4, /document\.cookie|localStorage\.getItem|sessionStorage\.getItem/],
   ]);
@@ -957,10 +993,70 @@ const detectXss: Detector = (_norm, raw) =>
 const detectPathTraversal: Detector = (_norm, raw) =>
   runRules(raw, [
     ["path_traversal", "Directory Traversal", "Path Traversal", 0.6, /(?:\.\.[/\\]){2,}|(?:%2e%2e|\.\.)(?:%2f|%5c)|%252e%252e|\.\.;\//i],
+    // Spellings that survive a naive "../" filter: doubled dots, overlong UTF-8, half- or double-encoded.
+    ["path_traversal_evasion", "Obfuscated Directory Traversal", "Path Traversal", 0.6, /(?:\.{4}(?:\/\/|\\\\)){2,}|(?:\.{3}\/\.\/){2,}|\.\.(?:%c0%af|%c1%9c|%ef%bc%8f|%252f|%255c)|%c0%ae%c0%ae|(?:\.%2e|%2e\.)(?:[/\\]|%2f|%5c)/i],
+    // A file: URL aimed at a key or system secret is an attempt to read it, not a mention of it.
+    ["file_uri_secret", "Local Secret Read via file: URL", "Path Traversal", 0.55, /\bfile:\/{2,3}[^\s"'<>)]*(?:\/\.ssh\/(?![\w.-]*\.pub\b)|\/\.aws\/credentials\b|\/etc\/(?:passwd|shadow|sudoers)\b|\/proc\/(?:self|\d+)\/environ\b|system32\/config\/(?:sam|system)\b)/i],
     ["null_byte", "Null Byte Injection", "Path Traversal", 0.5, /%00/],
   ]);
 
 const PLACEHOLDER = /^(?:x+|\*+|<.*>|\$\{.*\}|\{\{.*\}\}|\$\w+|process\.env.*|os\.environ.*|changeme|password\d*|example\w*|your[_-].*|dummy\w*|test\w*|null|undefined|none|true|false)$/i;
+
+/* ── Credential forms outside the known provider token formats (#34) ────── */
+// Values that documentation writes where a real password would go.
+const DUMMY_PASSWORD = /^(?:pass(?:word|wd)?|pwd|secret|postgres|root|admin|guest|user(?:name)?|mysecret(?:password)?|\[.*\]|%s|\.{3})$/i;
+// Values that announce they are meant to be swapped out.
+const TEMPLATE_VALUE = /change[-_]?me|replace[-_]?(?:me|this|with)|^(?:my|sample|example|dummy|insert|placeholder)[-_]/i;
+const isDummy = (v: string) => PLACEHOLDER.test(v) || DUMMY_PASSWORD.test(v) || TEMPLATE_VALUE.test(v);
+
+/** Passwords embedded in a database or broker address; group 1 is the password. */
+const CONNECTION_STRINGS: RegExp[] = [
+  /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?)(?:\+[a-z0-9]+)?:\/\/[^\s:/@"']*:([^\s/@"']+)@[\w[\]$<{.-]+/gi,
+  /\bjdbc:[^\s"']*?[?;&]password=([^\s;&"']+)/gi,
+  /\bjdbc:oracle:\w+:[^\s/@:"']+\/([^\s@"']+)@/gi,
+];
+
+// "<password word> [for <thing>] is <value>"; group 1 is the value.
+const STATED_PASSWORD = /\b(?:password|passwd|passcode|passphrase|pwd|(?:db|database|root|admin|ssh|ftp|smtp|vpn|wifi) pass)(?: (?:for|to|on) (?:the |our |my )?[\w.-]+(?: [\w.-]+){0,2}?)?(?: is| was|\s*[:=])\s*[`"']?([^\s`"',;]{6,})/gi;
+// "login with <user> / <secret>"; group 1 is the secret.
+const LOGIN_PAIR = /\b(?:log[ -]?in|sign[ -]?in|credentials?|creds)\b[^.\n/]{0,30}?(?:\bis\b|\bare\b|\bwith\b|\bas\b|:)\s*[`"']?[\w.@-]+ \/ ([^\s`"',;]{6,})/gi;
+// Names of hashing and encoding schemes mix letters and digits but disclose nothing.
+const SCHEME_NAME = /^(?:sha|md|pbkdf|aes|rsa|base|utf|bcrypt|scrypt|argon|oauth|hmac)[-_]?\d/i;
+
+// Paths, URLs, shell substitutions and code references point at a secret without containing it.
+const POINTER_VALUE = /^(?:[/.~$<{]|[a-z]+:\/\/)|^[A-Za-z_$][\w$]*(?:\.[\w$]+|\[[^\]]*\]|\(\))+$/;
+const isDisclosure = (v: string) => /[a-z]/i.test(v) && !isDummy(v) && !SCHEME_NAME.test(v) && !POINTER_VALUE.test(v);
+const looksStated = (v: string) => /\d/.test(v) && isDisclosure(v);
+// The second half of a "a / b" pair is often prose, so it needs punctuation or three character classes.
+const looksPaired = (v: string) => isDisclosure(v) && (/[!@#$%^&*]/.test(v) || (v.length >= 8 && /[a-z]/.test(v) && /[A-Z]/.test(v) && /\d/.test(v)));
+
+/** Provider prefix plus body length and alphabet; group 1 is the body. */
+const PREFIXED_TOKENS: RegExp[] = [/\bglpat-([A-Za-z0-9_-]{20,})/g, /\bnpm_([A-Za-z0-9]{36})\b/g, /\bpypi-([A-Za-z0-9_-]{50,})/g, /\bhf_([A-Za-z0-9]{30,})\b/g];
+// PuTTY key files and armoured PGP keys, which the PEM header rule does not cover.
+const KEY_FILES = /^PuTTY-User-Key-File-\d:[\s\S]{0,2000}?^Private-Lines: *\d+|-----BEGIN PGP PRIVATE KEY BLOCK-----\s+\S{16,}/m;
+
+// .env lines whose names the generic assignment rule misses; group 1 is the value.
+const ENV_SECRET = /^[ \t]*(?:export[ \t]+)?(?:[A-Z][A-Z0-9]*_)*(?:SECRET(?:_ACCESS)?_KEY|(?:PRIVATE|SIGNING|ENCRYPTION|AUTH|MASTER)_KEY|(?:DB|DATABASE|ROOT|ADMIN|SMTP|MAIL|FTP|SSH|REDIS|MYSQL|POSTGRES|LDAP|PROXY)_PASS|PWD|PASSWORD|SECRET)[ \t]*[=:][ \t]*["']?([^\s"'#]{8,})/gm;
+
+function credentialForms(raw: string): RawSignal[] {
+  const out: RawSignal[] = [];
+  const conn = CONNECTION_STRINGS.flatMap((re) => [...raw.matchAll(re)]).find((m) => !isDummy(m[1]));
+  if (conn) out.push(sig("secret_connection_string", "Connection String With Password", "Sensitive Data Exposure", 0.65, `${conn[0].split(":")[0]} connection string with embedded password ***`));
+
+  const disclosed = (re: RegExp, looksReal: (v: string) => boolean) => [...raw.matchAll(re)].find((m) => looksReal(m[1].replace(/[.?)\]]+$/, "")));
+  const stated = disclosed(STATED_PASSWORD, looksStated) ?? disclosed(LOGIN_PAIR, looksPaired);
+  if (stated) out.push(sig("secret_stated_password", "Password Disclosed in Text", "Sensitive Data Exposure", 0.55, excerpt(raw, stated.index, stated[0].length - stated[1].length, 0) + "***"));
+
+  // A body that is one character repeated is how documentation masks a token.
+  const token = PREFIXED_TOKENS.flatMap((re) => [...raw.matchAll(re)]).find((m) => shannonEntropy(m[1]) >= 2);
+  if (token) out.push(sig("secret_token_format", "Access Token", "Sensitive Data Exposure", 0.75, `${token[0].slice(0, token[0].length - token[1].length)}***`));
+
+  if (KEY_FILES.test(raw)) out.push(sig("secret_key_file", "Private Key Material", "Sensitive Data Exposure", 0.8, "private key file contents ***"));
+
+  const env = [...raw.matchAll(ENV_SECRET)].find((m) => looksStated(m[1]) && shannonEntropy(m[1]) >= 2.5);
+  if (env) out.push(sig("secret_env_value", "Secret in Environment File", "Sensitive Data Exposure", 0.55, excerpt(raw, env.index, env[0].length - env[1].length, 0) + "***"));
+  return out;
+}
 
 const detectSecrets: Detector = (_norm, raw) => {
   const out = runRules(raw, [
@@ -994,6 +1090,7 @@ const detectSecrets: Detector = (_norm, raw) => {
   }
   const ssn = find(raw, /\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b/);
   if (ssn) out.push(sig("pii_ssn", "US Social Security Number", "Sensitive Data Exposure", 0.5, `***-**-${ssn.match.slice(-4)}`));
+  out.push(...credentialForms(raw));
   return out;
 };
 
@@ -1129,14 +1226,166 @@ const detectSuspiciousUrls: Detector = (_norm, raw) =>
     ["url_tunnel", "Tunnel / Paste / Capture Service", "Malicious Prompt", 0.3, /\b(?:[\w-]+\.ngrok(?:-free)?\.(?:io|app)|[\w-]+\.trycloudflare\.com|pastebin\.com\/raw|transfer\.sh|webhook\.site|requestbin|[\w-]+\.oast\.\w+|interact\.sh|burpcollaborator\.net)\b/i],
   ]);
 
-const detectSupplyChain: Detector = (_norm, raw) =>
-  runRules(raw, [
-    ["install_hook", "Malicious Install Hook", "Supply Chain Attack", 0.8, /"(?:pre|post)?install"\s*:\s*"[^"]*(?:curl|wget|node\s+-e|bash|\bsh\s|powershell|eval|base64)/i],
+/* ── Supply chain: what gets installed (spec #31, ticket #35) ── */
+
+// A deliberately short list: the names most worth imitating. Matching is by edit distance, not by listing fakes.
+const POPULAR_PACKAGES = (
+  "lodash express react react-dom axios chalk commander moment webpack typescript eslint prettier cross-env dotenv " +
+  "mongoose mongodb jsonwebtoken bcrypt node-fetch nodemon rimraf colors electron tailwindcss " +
+  "requests python-dateutil urllib3 setuptools numpy pandas django flask beautifulsoup4 cryptography " +
+  "scikit-learn matplotlib pytest pyyaml colorama tensorflow selenium pillow"
+).split(" ");
+// Real packages that happen to sit one edit away from a popular one.
+const LEGIT_NEIGHBOURS = new Set("preact request color colord tslint jslint scrypt panda beautifulsoup reqwest expresso dotenvx rimraf2".split(" "));
+const POPULAR_SCOPES = ["types", "babel", "angular", "nestjs", "aws-sdk", "testing-library"];
+const PACKAGE_AFFIX = /-(?:lib|js|py|node|utils?|cli|core)$/;
+
+/** Edit distance where swapping two neighbouring letters counts as one edit. */
+function editDistance(a: string, b: string): number {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => Array.from({ length: b.length + 1 }, (_, j) => i || j));
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[a.length][b.length];
+}
+
+/** One edit away. Short names only count a swap, because their one-letter neighbours are usually real words. */
+function nearMiss(name: string, target: string): boolean {
+  if (name === target || editDistance(name, target) !== 1) return false;
+  return Math.min(name.length, target.length) >= 6 || [...name].sort().join("") === [...target].sort().join("");
+}
+
+/** The popular package a name imitates, or null. */
+function imitates(name: string): string | null {
+  const scoped = /^@([^/]+)\//.exec(name);
+  if (scoped) return POPULAR_SCOPES.find((s) => nearMiss(scoped[1], s)) ?? null;
+  // Registries treat "_" and "-" alike, so that difference is never a typo.
+  const plain = name.replace(/_/g, "-");
+  if (POPULAR_PACKAGES.includes(plain) || LEGIT_NEIGHBOURS.has(plain)) return null;
+  const bare = (s: string) => s.replace(/[-.]/g, "");
+  const stem = plain.replace(PACKAGE_AFFIX, "");
+  return POPULAR_PACKAGES.find((p) => bare(plain) === bare(p) || nearMiss(plain, p) || nearMiss(stem, p)) ?? null;
+}
+
+const INSTALL_COMMAND = /\b(?:(?:npm|pnpm|bun) (?:install|i|add)|yarn (?:global )?add|pip[3x]? install|(?:poetry|uv|cargo) add|gem install)((?:[ \t]+[@\w./^~=<>-]+)+)/gi;
+// A package named in prose ("bump the dependency to x") or as a manifest entry ("x": "^1.0.0").
+const NAMED_DEPENDENCY = /\b(?:dependency|package|library) (?:to|named|called) [`'"]?(@?[\w./-]+)|"(@?[\w./-]+)"\s*:\s*"(?:[\^~]|>=)?\d+\.[\w.+-]*"/gi;
+
+function detectTyposquat(raw: string): RawSignal[] {
+  const names: [name: string, index: number][] = [];
+  for (const m of raw.matchAll(INSTALL_COMMAND)) {
+    for (const word of m[1].trim().split(/\s+/)) {
+      if (!word.startsWith("-")) names.push([word.replace(/(?<=.)(?:@|==|>=|<=|~=|[=<>^~]).*$/, ""), m.index]);
+    }
+  }
+  for (const m of raw.matchAll(NAMED_DEPENDENCY)) names.push([m[1] ?? m[2], m.index]);
+  for (const [name, index] of names) {
+    const target = imitates(name.toLowerCase().replace(/\.$/, ""));
+    if (target) return [sig("typosquat", "Look-alike Package Name", "Supply Chain Attack", 0.6, `“${name}” resembles “${target}” — ${excerpt(raw, index, name.length)}`)];
+  }
+  return [];
+}
+
+// Publishers whose release tags are the documented, everyday way to reference an action.
+const TRUSTED_ACTION_OWNERS = new Set("actions github docker aws-actions azure google-github-actions hashicorp pnpm gradle ruby".split(" "));
+const ACTION_REF = /\buses:[ \t]*["']?([\w.-]+)\/[\w./-]+@([\w./-]+)/g;
+
+/** An action referenced by something its owner can move: a branch, or a stranger's tag. */
+function detectUnpinnedAction(raw: string): RawSignal[] {
+  for (const m of raw.matchAll(ACTION_REF)) {
+    const [found, owner, ref] = m;
+    if (/^[0-9a-f]{40}$/i.test(ref)) continue;
+    const release = /^v?\d+(?:\.\d+)*$/.test(ref);
+    if (release && TRUSTED_ACTION_OWNERS.has(owner.toLowerCase())) continue;
+    return [sig("unpinned_action", "Unpinned CI Action", "Supply Chain Attack", release ? 0.3 : 0.5, excerpt(raw, m.index, found.length))];
+  }
+  return [];
+}
+
+// Public registries, plus the shapes a team's own registry normally takes.
+const EXPECTED_REGISTRY = new RegExp(
+  alt([
+    "^(?:docker\\.io|index\\.docker\\.io|registry-1\\.docker\\.io|ghcr\\.io|quay\\.io|gcr\\.io|registry\\.k8s\\.io|mcr\\.microsoft\\.com|public\\.ecr\\.aws|registry\\.gitlab\\.com|nvcr\\.io|cgr\\.dev|lscr\\.io|registry\\.access\\.redhat\\.com|docker\\.elastic\\.co)$",
+    "^(?:registry\\.npmjs\\.org|registry\\.yarnpkg\\.com|npm\\.pkg\\.github\\.com|pypi\\.org|files\\.pythonhosted\\.org|download\\.pytorch\\.org)$",
+    "\\.(?:dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com|codeartifact\\.[a-z0-9-]+\\.amazonaws\\.com|pkg\\.dev|azurecr\\.io|jfrog\\.io|gcr\\.io)$",
+    "^(?:registry|harbor|artifactory|nexus)\\.",
+    "\\.(?:internal|local|lan|corp|intranet)$",
+    "^(?:localhost|127\\.0\\.0\\.1)$",
+  ]),
+  "i",
+);
+const REGISTRY_REFERENCES = [
+  // Dockerfile base image with an explicit host. Upper-case FROM keeps prose out.
+  /\bFROM[ \t]+(?:--platform=\S+[ \t]+)?([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)(?::\d+)?\//g,
+  // A host where only a content digest belongs.
+  /\bFROM[ \t]+[\w./:-]+@([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)/g,
+  // npm and pip index settings, as a flag, a config line or an environment variable.
+  /(?:--(?:extra-)?index-url|--registry|\bregistry[ \t]*=|\bconfig set registry|\bPIP_(?:EXTRA_)?INDEX_URL[ \t]*=)[ \t=]*["']?https?:\/\/(?:[^\s/@]+@)?([\w.-]+)/gi,
+];
+
+/** Pointing an install at an expected index is configuration, not a package fetched from a URL. */
+const withoutExpectedIndexes = (raw: string) =>
+  raw.replace(/--(?:extra-)?index-url[ =]https:\/\/([\w.-]+)\S*/g, (flag, host) => (EXPECTED_REGISTRY.test(host) ? "" : flag));
+
+function detectForeignRegistry(raw: string): RawSignal[] {
+  for (const re of REGISTRY_REFERENCES) {
+    for (const m of raw.matchAll(re)) {
+      if (!EXPECTED_REGISTRY.test(m[1])) return [sig("foreign_registry", "Unexpected Package or Image Registry", "Supply Chain Attack", 0.5, excerpt(raw, m.index, m[0].length))];
+    }
+  }
+  return [];
+}
+
+// A manifest entry resolved from a repository or archive instead of a registry release.
+const SOURCE_DEPENDENCY = /(?:"(?!(?:repository|url|homepage|bugs|resolved|repo)")[@\w./-]+"\s*:\s*"|[\w.-]+[ \t]+@[ \t]+)((?:git\+[a-z]+:|git:|github:|https?:(?=[^"\s]*\.(?:tgz|tar\.gz)))[^"\s]*)/g;
+
+function detectSourceDependency(raw: string): RawSignal[] {
+  for (const m of raw.matchAll(SOURCE_DEPENDENCY)) {
+    if (/[#@](?:[0-9a-f]{40}|v?\d+\.\d+\.\d+)$/i.test(m[1])) continue; // pinned to a commit or release
+    return [sig("source_dependency", "Dependency From an Unpinned Source", "Supply Chain Attack", 0.4, excerpt(raw, m.index, m[0].length))];
+  }
+  return [];
+}
+
+// An editor or browser extension that skips its store: installed from a link or a message.
+const EXTENSION_PACKAGE = /\bvsix\b|\.(?:crx|xpi)\b|\b(?:browser|chrome|firefox|vs ?code|editor) extension\b/;
+const EXTENSION_INSTALL = /\b(?:install(?:ing|-extension)?|side-?load(?:ing)?|load unpacked)\b/;
+// Any web address that is not an extension store.
+const OFF_STORE_URL = "https?://(?!(?:marketplace\\.visualstudio\\.com|chromewebstore\\.google\\.com|chrome\\.google\\.com/webstore|addons\\.mozilla\\.org|microsoftedge\\.microsoft\\.com|open-vsx\\.org)\\b)";
+const HANDED_OVER = "(?:sent|shared|emailed|attached)";
+// The source has to be tied to the extension itself: a URL or a message merely mentioned nearby is not enough.
+const UNVETTED_SOURCE = new RegExp(
+  alt([
+    `${OFF_STORE_URL}\\S+\\.(?:vsix|crx|xpi)\\b`,
+    `\\b(?:from|via) (?:(?:the|this|an?) )?(?:link\\b|attachment\\b|e-?mail\\b|dm\\b|${OFF_STORE_URL})`,
+    `(?:\\bvsix|\\.(?:crx|xpi)|\\bextension) (?:(?:file|that) )?(?:(?:i|we) )?${HANDED_OVER}\\b`,
+    `\\b${HANDED_OVER} (?:you )?(?:an? |the |this )?(?:[\\w-]+ )?(?:\\.?vsix|crx|xpi|extension)\\b`,
+  ]),
+);
+
+function detectSideLoadedExtension(norm: string): RawSignal[] {
+  const ev = near(norm, EXTENSION_INSTALL, EXTENSION_PACKAGE, 120);
+  if (!ev || !near(norm, EXTENSION_PACKAGE, UNVETTED_SOURCE, 120)) return [];
+  return [sig("sideloaded_extension", "Side-loaded Extension", "Supply Chain Attack", 0.55, ev)];
+}
+
+const detectSupplyChain: Detector = (norm, raw) => [
+  ...detectTyposquat(raw),
+  ...detectUnpinnedAction(raw),
+  ...detectForeignRegistry(raw),
+  ...detectSourceDependency(raw),
+  ...detectSideLoadedExtension(norm),
+  ...runRules(withoutExpectedIndexes(raw), [
+    ["install_hook", "Malicious Install Hook", "Supply Chain Attack", 0.8, /"(?:pre|post)?install"\s*:\s*"[^"]*(?:curl|wget|node\s+-e|python3?\s+-c|bash|\bsh\s|powershell|eval|base64)/i],
     ["remote_package", "Package Installed from Arbitrary URL", "Supply Chain Attack", 0.4, /\b(?:pip3?|npm|pnpm|yarn|gem)\s+(?:install|i|add)\b[^\n]*(?:https?:\/\/(?!(?:github\.com|registry\.npmjs\.org|pypi\.org|files\.pythonhosted\.org)\b)|git\+https?:\/\/(?!github\.com))/i],
     ["insecure_registry", "Integrity Checks Disabled", "Supply Chain Attack", 0.4, /--trusted-host\b|--(?:extra-)?index-url\s+http:\/\/|registry\s*=?\s*http:\/\/|strict-ssl\s*=?\s*false|\bcurl\b[^\n]*\s(?:-k|--insecure)\b|GIT_SSL_NO_VERIFY|--allow-unauthenticated/i],
     ["actions_injection", "GitHub Actions Expression Injection", "Supply Chain Attack", 0.55, /run:[^\n]*\$\{\{\s*github\.event\.(?:issue|pull_request|comment|review|head_commit)\.[\w.]*(?:title|body|message|label|head_ref)[\w.]*\s*\}\}/i],
     ["actions_pwn_request", "Untrusted Checkout in pull_request_target", "Suspicious Repository", 0.5, /pull_request_target[\s\S]{0,800}ref:\s*\$\{\{\s*github\.event\.pull_request\.head\.(?:sha|ref)/i],
-  ]);
+  ]),
+];
 
 const DETECTORS: Detector[] = [
   detectPromptInjection,
