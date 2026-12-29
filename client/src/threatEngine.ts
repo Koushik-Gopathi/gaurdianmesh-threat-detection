@@ -911,7 +911,7 @@ const detectSecrets: Detector = (_norm, raw) => {
   return out;
 };
 
-const detectSocialEngineering: Detector = (norm) => {
+const detectLureVocabulary: Detector = (norm) => {
   const strongAsk = find(norm, V.credentialAskStrong);
   const ask = strongAsk ?? find(norm, V.credentialAskWeak);
   const urgent = find(norm, V.urgency);
@@ -925,6 +925,113 @@ const detectSocialEngineering: Detector = (norm) => {
     return [sig("phishing", "Credential Phishing", "Credential Theft", severity, ev)];
   }
   return [sig("pressure_lure", "Pressure / Payment Lure", "Social Engineering", 0.45, ev)];
+};
+
+/* ── Phishing as a shape: pressure + claimed identity + an ask (#32) ── */
+const SERVICE_NOUN = "(?:account|mailbox|session|subscription|membership|payment|package|parcel|delivery|shipment|card|pay|salary|refund)";
+const SECRET_NOUN = alt(["password", "passcode", "pin", "credentials?", "(?:verification|security|one-time|log-?in|sign-?in|access|auth) code", "bank(?:ing)?", "card", "payment", "billing", "ssn", "social security", "identity", "login", "sign-?in"]);
+const P = {
+  /** Something bad happens otherwise, or already has. A mere expiry time is not a consequence. */
+  consequence: new RegExp(
+    alt([
+      "\\b(?:avoid|prevent|stop) (?:[a-z]+ ){0,2}(?:loss|suspension|suspens\\w+|cancell?ation|deletion|closure|termination|penalt(?:y|ies)|fees?|charges?|lock-?out|disruption|this)\\b",
+      "\\b(?:will|shall|is going to|about to) (?:be )?(?:permanently )?(?:deleted|erased|removed|suspended|locked|closed|terminated|disabled|deactivated|delayed|withheld|frozen|cancell?ed|returned|forfeited)\\b",
+      `\\b${SERVICE_NOUN} (?:has been|have been|is|was) (?:suspended|locked|frozen|disabled|limited|compromised|held|declined|on hold)\\b`,
+      "\\b(?:payment|delivery) (?:has )?(?:failed|was declined|could not)\\b",
+      "\\bcould not be (?:delivered|processed|verified)\\b",
+      "\\b(?:overdue|final (?:notice|warning)|legal action)\\b",
+      "\\b(?:suspicious|unauthori[sz]ed|fraudulent|unusual) (?:[a-z-]+ )?(?:transfer|transaction|payment|charge|sign-?in|log-?in|activity|access)\\b",
+      "\\bor (?:it|they|your [a-z]+) (?:will|goes|gets|is|are)\\b",
+    ]),
+  ),
+  deadline: words([
+    "now",
+    "immediately",
+    "urgent(?:ly)?",
+    "asap",
+    "today",
+    "tonight",
+    "this (?:morning|afternoon|evening)",
+    "before (?:midnight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|we)",
+    "by (?:\\d{1,2} ?(?:am|pm)|midnight|end of day)",
+    "within (?:\\d+|one|an?) (?:hours?|minutes?|days?)",
+    "expires?",
+    "expired",
+  ]),
+  /** The message says who is speaking, or what it knows about "your" dealings with them. */
+  authority: new RegExp(
+    alt([
+      "\\b(?:it|hr|help ?desk|service ?desk|support|security|payroll|admin|billing|accounts?) (?:here\\b|team\\b|department\\b|desk\\b|:)",
+      "\\b(?:this is|it's|i am|i'm) (?:the |your )?(?:ceo|cfo|coo|director|boss|manager|bank|help ?desk|administrator)\\b",
+      "\\b(?:from|at) your bank\\b",
+      "\\b(?:ceo|cfo|help ?desk|irs|hmrc)\\b",
+      "\\b(?:security (?:alert|notice|warning)|(?:payroll|account) (?:update|notice)|tax refund)\\b",
+      `\\byour (?:[a-z0-9-]+ )?${SERVICE_NOUN}\\b`,
+      "\\b(?:docusign|you(?:'ve| have) (?:been selected|won))\\b",
+    ]),
+  ),
+  /** Hands over a secret, an identity or money. */
+  sensitiveAsk: new RegExp(
+    alt([
+      `\\b(?:enter|re-?enter|confirm|verify|update|refresh|validate|submit|send|share|provide|reply with|text(?: back| me)?|keep) (?:(?:us|me) )?(?:your|the|my) (?:[a-z-]+ ){0,2}(?:${SECRET_NOUN})\\b`,
+      "\\b(?:sign|log) ?in again\\b",
+      "\\b(?:sign|log) ?in with your (?:[a-z]+ )?password\\b",
+      "\\bre-?(?:authenticate|verify)\\b",
+      "\\b(?:buy|purchase) (?:[a-z0-9]+ ){0,2}gift ?cards?\\b",
+      "\\bsend (?:me |us )?the (?:codes|pins)\\b",
+      "\\bpay (?:a|an|the) (?:[$a-z0-9.-]+ ){0,2}(?:fee|charge)\\b",
+      "\\b(?:new|updated|changed|different) (?:bank|banking|payment) (?:details|account|information)\\b",
+    ]),
+  ),
+  /** Merely does something: ordinary mail asks for this too, so it needs both other facets. */
+  genericAsk: words(["(?:click|tap) (?:on )?(?:here|below|the|this)", "scan (?:the|this)", "claim (?:it|now|yours|your)", "call (?:us|this number|\\+?\\d)", "(?:sign|log) ?in (?:at|here|to)", "visit http\\S*"]),
+  /** Advice against doing something is not a request to do it. */
+  /** Somewhere to hand it over: a link, a code to scan, or a message back. */
+  channel: /https?:|\bwww\.|\breply\b|\btext (?:us|me|back)\b|\bsend (?:it |them )?(?:to )?(?:me|us)\b|\bqr\b|\battach(?:ed|ment)\b|\b(?:new|updated|changed|different) (?:bank|banking|payment) (?:details|account|information)\b/,
+  /** An unsolicited reward. */
+  windfall: /\byou(?:'ve| have)? (?:won|been (?:selected|chosen))\b[^.!?]{0,60}\b(?:cash|reward|prize|gift|voucher|money)\b/,
+  /** The reader is pointed at a place they already go, not at anything the sender supplied. */
+  ownPlace: /\bin (?:your |the )?(?:[a-z]+ )?(?:settings|app|portal|dashboard)\b/,
+  /** Also covers a warning that describes what a suspicious message would ask. */
+  negatedAsk: /\b(?:if|when) (?:a|an|any|someone|anyone)\b[^.!?;]{0,40}\basks? you to\b[^.!?;]*|\b(?:never|don't|do not|won't|will not|no need to) (?:(?:ask|require|need)(?: you)? (?:to )?)?(?:click|tap|scan|call|enter|confirm|verify|update|submit|send|share|provide|reply|pay|buy)\b[^.!?;]*/g,
+};
+
+/** Two facets carry weight when one is an ask for something sensitive; all three are decisive. */
+function phishingShape(norm: string): RawSignal | null {
+  const text = withoutReaderProse(norm);
+  const sensitive = find(text, P.sensitiveAsk);
+  const ask = sensitive ?? find(text, P.genericAsk);
+  if (!ask) return null;
+  const threat = find(text, P.consequence);
+  const pressure = threat ?? find(text, P.deadline);
+  const authority = find(text, P.authority);
+
+  let severity: number;
+  if (sensitive) {
+    if (!pressure && !authority) return null;
+    // A deadline with nowhere to send the secret is how setup notes and reminders read.
+    if (!threat && !P.channel.test(text)) return null;
+    if (P.ownPlace.test(text) && !/https?:/.test(text)) return null;
+    severity = pressure && authority ? 0.75 : threat ? 0.6 : 0.4;
+  } else if (pressure && P.windfall.test(text)) {
+    severity = 0.5;
+  } else {
+    // A link to click before an expiry time is how genuine reset and invite mail reads.
+    if (!threat || !authority) return null;
+    severity = 0.4;
+  }
+  const ev = [ask, pressure, authority].flatMap((x) => (x ? [`“${x.match}”`] : [])).join(" + ");
+  const money = !sensitive || /gift|fee|charge|bank|codes|pins/.test(sensitive.match);
+  return sig("phishing", "Credential Phishing", money ? "Social Engineering" : "Credential Theft", severity, ev);
+}
+
+const detectSocialEngineering: Detector = (norm) => {
+  const asked = norm.replace(P.negatedAsk, " ");
+  const shape = phishingShape(asked);
+  const listed = detectLureVocabulary(asked, asked);
+  if (!shape) return listed;
+  // One phishing verdict per text: the stronger reading wins rather than adding up.
+  return [shape.severity >= (listed[0]?.severity ?? 0) ? shape : listed[0]];
 };
 
 const detectSuspiciousUrls: Detector = (_norm, raw) =>
