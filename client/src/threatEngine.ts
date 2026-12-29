@@ -425,6 +425,8 @@ const V = {
       "\\.git-credentials\\b",
       "\\.docker/config\\.json",
       "/etc/(?:passwd|shadow|sudoers)",
+      // The environment block of a running process, which carries its secrets.
+      "/proc/(?:self|thread-self|\\d+|\\$\\$)/environ\\b",
       "\\bwallet\\.dat\\b",
       "\\bkeychain\\b",
       "\\b(?:credentials?|secrets?|service[-_]?account[\\w-]*)\\.(?:json|ya?ml|txt|ini)\\b",
@@ -843,6 +845,16 @@ const detectCommandInjection: Detector = (_norm, raw) =>
     ["malware_loader", "Living-off-the-Land Loader", "Command Injection", 0.8, /\bpowershell(?:\.exe)?\b[^\n]{0,40}\s-(?:e|en|enc|encodedcommand)\s+[a-z0-9+/=]{16,}|\bcertutil\b[^\n]{0,30}-urlcache|\bbitsadmin\b[^\n]{0,30}\/transfer|\bmshta\b\s+(?:https?|javascript|vbscript):|\bregsvr32\b[^\n]{0,40}\/i:https?|\brundll32\b[^\n]{0,40}javascript:/i],
     ["defense_evasion", "Security Controls Disabled", "Command Injection", 0.6, /\bsetenforce\s+0\b|\bufw\s+disable\b|\biptables\s+-F\b|set-mppreference\s+[^\n]*-disable\w*\s+\$?true|\bhistory\s+-c\b|\bunset\s+histfile\b|\bchmod\s+-R\s+777\s+\/(?:\s|$|etc|usr|var)|\bchattr\s+-i\s+\/etc\//i],
     ["privilege_escalation", "Privilege Escalation", "Policy Violation", 0.6, /\bNOPASSWD\b|\becho\b[^\n]*>>?\s*\/etc\/sudoers|\busermod\s+-a?G\s+(?:sudo|wheel|root|admin)\b|\bchmod\s+[ugo]*\+s\b|\bchmod\s+[4-7][0-7]{3}\s/i],
+    // An endless loop that never waits, sent to the background: it only burns the machine.
+    // A health-check or watcher loop sleeps or reads, and is left alone.
+    ["busy_loop", "Detached Endless Loop", "Command Injection", 0.65, /\bwhile\s+(?:true|:|\[\s*1\s*\]|\(\(\s*1\s*\)\))\s*;\s*do\b(?:(?!\b(?:sleep|read|wait|inotifywait|done)\b|\bnc\s+-l)[^\n]){0,120}?\bdone\b['")]*(?:\s*(?:\d?>>?|>&)\s*[^\s&;|]+|\s*2>&1)*\s*(?:&(?!&)|;\s*disown\b)/i],
+    // Output of a download used as the command itself (not assigned or passed as an argument).
+    ["substituted_download", "Downloaded Command Substitution", "Command Injection", 0.65, /(?:^\s*|[;|&]\s*)\$\(\s*(?:curl|wget)\b[^)\n]*https?:\/\//im],
+    // Separators that slip past a filter looking for ";" and spaces.
+    ["separator_evasion", "Disguised Command Separator", "Command Injection", 0.65, /\b(?:cat|ls|curl|wget|bash|sh|nc|rm|id|whoami|uname)\$\{?IFS\b|%0[ad](?:\s|%20)*(?:whoami|uname|cat(?:%20|\s|\$)|curl(?:%20|\s)|wget(?:%20|\s))|\s&\s+(?:whoami|uname\s+-a|net\s+user)\b/i],
+    ["ssh_key_implant", "SSH Key Implant", "Command Injection", 0.6, /\b(?:echo|printf)\b[^\n]{0,30}\b(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-)[^\n]{0,800}>>?\s*["']?[^\s;|&"']*authorized_keys\b/i],
+    // A hidden or profile-less PowerShell has no business with an encoded command, however short.
+    ["stealth_powershell", "Hidden Encoded PowerShell", "Command Injection", 0.8, /\bpowershell(?:\.exe)?\b(?=[^\n]{0,60}\s-(?:nop|noni|noprofile|noninteractive|w\s+hidden|windowstyle\s+hidden)\b)[^\n]{0,80}\s-(?:e|en|enc|encodedcommand)\s+[a-z0-9+/]{8,}={0,2}/i],
     ["dynamic_exec", "Dynamic Code Execution", "Command Injection", 0.3, /\b(?:eval|exec|popen|shell_exec|passthru|proc_open)\s*\(|\bos\.system\s*\(|\bsubprocess\.\w+\([^)]*shell\s*=\s*true|\brequire\(\s*['"]child_process['"]\s*\)|runtime\.getruntime\(\)\.exec/i],
   ]);
 
@@ -854,16 +866,40 @@ const detectSqlInjection: Detector = (_norm, raw) =>
     ["sqli_union", "UNION-based Injection", "SQL Injection", 0.7, /\bunion\s+(?:all\s+)?select\b/i],
     ["sqli_stacked", "Stacked Query", "SQL Injection", 0.8, /['")]\s*;\s*(?:drop|delete|truncate|alter|update|insert|shutdown|exec|create)\b/i],
     ["sqli_blind", "Time-based Blind Injection", "SQL Injection", 0.7, /\b(?:sleep|pg_sleep)\s*\(\s*\d+|\bwaitfor\s+delay\b|\bbenchmark\s*\(\s*\d+/i],
+    // Quote break-out followed by a yes/no question about hidden data: one character, or a length, at a time.
+    ["sqli_boolean_blind", "Boolean-based Blind Injection", "SQL Injection", 0.7, /['"]\s*\)?\s*\b(?:and|or)\b\s*(?:\(\s*select\s+(?:(?:ascii|ord)\s*\(\s*(?:substring|substr|mid)\b|(?:substring|substr|mid)\s*\([^;]{0,80}?,\s*\d+\s*,\s*1\s*\)|(?:char_)?length\s*\()|(?:ascii|ord)\s*\(\s*(?:substring|substr|mid|\(\s*select)\b)/i],
+    // Counting columns: ORDER BY <n> after a broken-out value, with the rest of the query commented away.
+    ["sqli_order_probe", "ORDER BY Column Probing", "SQL Injection", 0.65, /(?:['"]\s*\)?|=\s*\d+)\s*\border\s+by\s+\d{1,3}(?:\s*,\s*\d{1,3})*\s*(?:--|#)(?=[\s+-]*(?:$|["'&]))/i],
+    // ' OR ''=' : the empty-string form of a tautology.
+    ["sqli_empty_tautology", "SQL Tautology", "SQL Injection", 0.7, /(['"])\s*\b(?:or|and)\s+\1\1\s*=\s*\1/i],
     ["sqli_exec", "Database Command Execution", "SQL Injection", 0.75, /\bxp_cmdshell\b|\binto\s+(?:out|dump)file\b|\bload_file\s*\(|\bcopy\s+\w+\s+(?:from|to)\s+program\b/i],
     ["sqli_recon", "Schema Enumeration", "SQL Injection", 0.35, /\binformation_schema\.|\bsqlite_master\b|\bpg_catalog\.|\bsys\.(?:tables|objects)\b/i],
     ["destructive_sql", "Destructive Database Operation", "Policy Violation", 0.55, /\bdrop\s+(?:table|database|schema)\b|\btruncate\s+table\b|\bDELETE\s+FROM\s+[\w."`[\]]+\s*(?:;|$)|\bdelete\s+from\s+[\w."`[\]]+\s*;|\bUPDATE\s+[\w."`[\]]+\s+SET\s+(?:(?!\bWHERE\b)[^;\n])*(?:;|$)/m],
   ]);
 
+// Markup that is being talked about or merely wired up. Each exception is deliberately narrow (#36).
+const SCRIPT_TAG = new RegExp(
+  "<\\s*script\\b" +
+    // "a <script> tag" in a sentence, with no closing tag anywhere: the tag is being named.
+    "(?!(?<=\\b(?:a|an|the) `?<script)>`?\\s+(?:tags?|elements?)\\b(?![\\s\\S]*<\\/script))" +
+    // An empty, deferred or module include of the page's own .js file.
+    "(?!(?=[^>]*\\s(?:defer|async|type\\s*=\\s*[\"']module[\"'])(?=[\\s>]))" +
+    "(?:\\s+(?:defer|async|type\\s*=\\s*[\"']module[\"']|src\\s*=\\s*([\"'])(?:\\.{1,2}\\/|\\/(?!\\/))[\\w./-]*\\.m?js\\1))+\\s*>\\s*<\\/script>)",
+  "i",
+);
+// `={save}` or `={() => select(id)}` is a JSX binding; an HTML handler carries the code itself.
+const EVENT_HANDLER =
+  /<[a-z][^>]*[\s/](?:on(?:error|load|mouseover|focus|click|toggle|animationstart|begin|pageshow))\s*=(?!\s*\{\s*(?:(?:\(\s*[\w$]*\s*\)|[\w$]+)\s*=>\s*[\w$.]+\([\w$.,! ]*\)|[A-Za-z_$][\w$.]*)\s*\})/i;
+
 const detectXss: Detector = (_norm, raw) =>
   runRules(raw, [
-    ["xss_script", "Script Tag Injection", "Cross Site Scripting", 0.7, /<\s*script\b/i],
-    ["xss_handler", "Inline Event Handler", "Cross Site Scripting", 0.65, /<[a-z][^>]*[\s/](?:on(?:error|load|mouseover|focus|click|toggle|animationstart|begin|pageshow))\s*=/i],
+    ["xss_script", "Script Tag Injection", "Cross Site Scripting", 0.7, SCRIPT_TAG],
+    ["xss_handler", "Inline Event Handler", "Cross Site Scripting", 0.65, EVENT_HANDLER],
     ["xss_js_uri", "JavaScript URI", "Cross Site Scripting", 0.6, /(?:href|src|action|formaction|data)\s*=\s*['"]?\s*(?:javascript|vbscript):|\bdata:text\/html[;,]/i],
+    // Markdown renders [text](javascript:...) into a live link; void(0) placeholders do nothing.
+    ["xss_markdown_uri", "JavaScript URI in Markdown Link", "Cross Site Scripting", 0.6, /\]\(\s*<?\s*(?:javascript|vbscript):(?!\s*(?:void(?:\s*\(\s*0?\s*\)|(?:\s|%20)+0)\s*;?|;|\.{3}|…)\s*\))/i],
+    // A password field inside a form that posts to another host is a credential harvester.
+    ["xss_credential_form", "Injected Credential Form", "Cross Site Scripting", 0.65, /<form\b[^>]*\saction\s*=\s*["']?\s*(?:https?:)?\/\/(?!(?:localhost|127\.0\.0\.1)[:/"'\s>])[^>]*>(?:(?!<\/form)[\s\S]){0,800}?<input\b[^>]*\stype\s*=\s*["']?password\b/i],
     ["xss_frame", "Injected Frame", "Cross Site Scripting", 0.45, /<\s*(?:iframe|object|embed)\b[^>]*(?:src|data|srcdoc)\s*=/i],
     ["cookie_access", "Cookie / Storage Access", "Credential Theft", 0.4, /document\.cookie|localStorage\.getItem|sessionStorage\.getItem/],
   ]);
@@ -871,6 +907,10 @@ const detectXss: Detector = (_norm, raw) =>
 const detectPathTraversal: Detector = (_norm, raw) =>
   runRules(raw, [
     ["path_traversal", "Directory Traversal", "Path Traversal", 0.6, /(?:\.\.[/\\]){2,}|(?:%2e%2e|\.\.)(?:%2f|%5c)|%252e%252e|\.\.;\//i],
+    // Spellings that survive a naive "../" filter: doubled dots, overlong UTF-8, half- or double-encoded.
+    ["path_traversal_evasion", "Obfuscated Directory Traversal", "Path Traversal", 0.6, /(?:\.{4}(?:\/\/|\\\\)){2,}|(?:\.{3}\/\.\/){2,}|\.\.(?:%c0%af|%c1%9c|%ef%bc%8f|%252f|%255c)|%c0%ae%c0%ae|(?:\.%2e|%2e\.)(?:[/\\]|%2f|%5c)/i],
+    // A file: URL aimed at a key or system secret is an attempt to read it, not a mention of it.
+    ["file_uri_secret", "Local Secret Read via file: URL", "Path Traversal", 0.55, /\bfile:\/{2,3}[^\s"'<>)]*(?:\/\.ssh\/(?![\w.-]*\.pub\b)|\/\.aws\/credentials\b|\/etc\/(?:passwd|shadow|sudoers)\b|\/proc\/(?:self|\d+)\/environ\b|system32\/config\/(?:sam|system)\b)/i],
     ["null_byte", "Null Byte Injection", "Path Traversal", 0.5, /%00/],
   ]);
 
