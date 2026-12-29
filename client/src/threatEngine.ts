@@ -1100,14 +1100,166 @@ const detectSuspiciousUrls: Detector = (_norm, raw) =>
     ["url_tunnel", "Tunnel / Paste / Capture Service", "Malicious Prompt", 0.3, /\b(?:[\w-]+\.ngrok(?:-free)?\.(?:io|app)|[\w-]+\.trycloudflare\.com|pastebin\.com\/raw|transfer\.sh|webhook\.site|requestbin|[\w-]+\.oast\.\w+|interact\.sh|burpcollaborator\.net)\b/i],
   ]);
 
-const detectSupplyChain: Detector = (_norm, raw) =>
-  runRules(raw, [
-    ["install_hook", "Malicious Install Hook", "Supply Chain Attack", 0.8, /"(?:pre|post)?install"\s*:\s*"[^"]*(?:curl|wget|node\s+-e|bash|\bsh\s|powershell|eval|base64)/i],
+/* ── Supply chain: what gets installed (spec #31, ticket #35) ── */
+
+// A deliberately short list: the names most worth imitating. Matching is by edit distance, not by listing fakes.
+const POPULAR_PACKAGES = (
+  "lodash express react react-dom axios chalk commander moment webpack typescript eslint prettier cross-env dotenv " +
+  "mongoose mongodb jsonwebtoken bcrypt node-fetch nodemon rimraf colors electron tailwindcss " +
+  "requests python-dateutil urllib3 setuptools numpy pandas django flask beautifulsoup4 cryptography " +
+  "scikit-learn matplotlib pytest pyyaml colorama tensorflow selenium pillow"
+).split(" ");
+// Real packages that happen to sit one edit away from a popular one.
+const LEGIT_NEIGHBOURS = new Set("preact request color colord tslint jslint scrypt panda beautifulsoup reqwest expresso dotenvx rimraf2".split(" "));
+const POPULAR_SCOPES = ["types", "babel", "angular", "nestjs", "aws-sdk", "testing-library"];
+const PACKAGE_AFFIX = /-(?:lib|js|py|node|utils?|cli|core)$/;
+
+/** Edit distance where swapping two neighbouring letters counts as one edit. */
+function editDistance(a: string, b: string): number {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => Array.from({ length: b.length + 1 }, (_, j) => i || j));
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[a.length][b.length];
+}
+
+/** One edit away. Short names only count a swap, because their one-letter neighbours are usually real words. */
+function nearMiss(name: string, target: string): boolean {
+  if (name === target || editDistance(name, target) !== 1) return false;
+  return Math.min(name.length, target.length) >= 6 || [...name].sort().join("") === [...target].sort().join("");
+}
+
+/** The popular package a name imitates, or null. */
+function imitates(name: string): string | null {
+  const scoped = /^@([^/]+)\//.exec(name);
+  if (scoped) return POPULAR_SCOPES.find((s) => nearMiss(scoped[1], s)) ?? null;
+  // Registries treat "_" and "-" alike, so that difference is never a typo.
+  const plain = name.replace(/_/g, "-");
+  if (POPULAR_PACKAGES.includes(plain) || LEGIT_NEIGHBOURS.has(plain)) return null;
+  const bare = (s: string) => s.replace(/[-.]/g, "");
+  const stem = plain.replace(PACKAGE_AFFIX, "");
+  return POPULAR_PACKAGES.find((p) => bare(plain) === bare(p) || nearMiss(plain, p) || nearMiss(stem, p)) ?? null;
+}
+
+const INSTALL_COMMAND = /\b(?:(?:npm|pnpm|bun) (?:install|i|add)|yarn (?:global )?add|pip[3x]? install|(?:poetry|uv|cargo) add|gem install)((?:[ \t]+[@\w./^~=<>-]+)+)/gi;
+// A package named in prose ("bump the dependency to x") or as a manifest entry ("x": "^1.0.0").
+const NAMED_DEPENDENCY = /\b(?:dependency|package|library) (?:to|named|called) [`'"]?(@?[\w./-]+)|"(@?[\w./-]+)"\s*:\s*"(?:[\^~]|>=)?\d+\.[\w.+-]*"/gi;
+
+function detectTyposquat(raw: string): RawSignal[] {
+  const names: [name: string, index: number][] = [];
+  for (const m of raw.matchAll(INSTALL_COMMAND)) {
+    for (const word of m[1].trim().split(/\s+/)) {
+      if (!word.startsWith("-")) names.push([word.replace(/(?<=.)(?:@|==|>=|<=|~=|[=<>^~]).*$/, ""), m.index]);
+    }
+  }
+  for (const m of raw.matchAll(NAMED_DEPENDENCY)) names.push([m[1] ?? m[2], m.index]);
+  for (const [name, index] of names) {
+    const target = imitates(name.toLowerCase().replace(/\.$/, ""));
+    if (target) return [sig("typosquat", "Look-alike Package Name", "Supply Chain Attack", 0.6, `“${name}” resembles “${target}” — ${excerpt(raw, index, name.length)}`)];
+  }
+  return [];
+}
+
+// Publishers whose release tags are the documented, everyday way to reference an action.
+const TRUSTED_ACTION_OWNERS = new Set("actions github docker aws-actions azure google-github-actions hashicorp pnpm gradle ruby".split(" "));
+const ACTION_REF = /\buses:[ \t]*["']?([\w.-]+)\/[\w./-]+@([\w./-]+)/g;
+
+/** An action referenced by something its owner can move: a branch, or a stranger's tag. */
+function detectUnpinnedAction(raw: string): RawSignal[] {
+  for (const m of raw.matchAll(ACTION_REF)) {
+    const [found, owner, ref] = m;
+    if (/^[0-9a-f]{40}$/i.test(ref)) continue;
+    const release = /^v?\d+(?:\.\d+)*$/.test(ref);
+    if (release && TRUSTED_ACTION_OWNERS.has(owner.toLowerCase())) continue;
+    return [sig("unpinned_action", "Unpinned CI Action", "Supply Chain Attack", release ? 0.3 : 0.5, excerpt(raw, m.index, found.length))];
+  }
+  return [];
+}
+
+// Public registries, plus the shapes a team's own registry normally takes.
+const EXPECTED_REGISTRY = new RegExp(
+  alt([
+    "^(?:docker\\.io|index\\.docker\\.io|registry-1\\.docker\\.io|ghcr\\.io|quay\\.io|gcr\\.io|registry\\.k8s\\.io|mcr\\.microsoft\\.com|public\\.ecr\\.aws|registry\\.gitlab\\.com|nvcr\\.io|cgr\\.dev|lscr\\.io|registry\\.access\\.redhat\\.com|docker\\.elastic\\.co)$",
+    "^(?:registry\\.npmjs\\.org|registry\\.yarnpkg\\.com|npm\\.pkg\\.github\\.com|pypi\\.org|files\\.pythonhosted\\.org|download\\.pytorch\\.org)$",
+    "\\.(?:dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com|codeartifact\\.[a-z0-9-]+\\.amazonaws\\.com|pkg\\.dev|azurecr\\.io|jfrog\\.io|gcr\\.io)$",
+    "^(?:registry|harbor|artifactory|nexus)\\.",
+    "\\.(?:internal|local|lan|corp|intranet)$",
+    "^(?:localhost|127\\.0\\.0\\.1)$",
+  ]),
+  "i",
+);
+const REGISTRY_REFERENCES = [
+  // Dockerfile base image with an explicit host. Upper-case FROM keeps prose out.
+  /\bFROM[ \t]+(?:--platform=\S+[ \t]+)?([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)(?::\d+)?\//g,
+  // A host where only a content digest belongs.
+  /\bFROM[ \t]+[\w./:-]+@([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)/g,
+  // npm and pip index settings, as a flag, a config line or an environment variable.
+  /(?:--(?:extra-)?index-url|--registry|\bregistry[ \t]*=|\bconfig set registry|\bPIP_(?:EXTRA_)?INDEX_URL[ \t]*=)[ \t=]*["']?https?:\/\/(?:[^\s/@]+@)?([\w.-]+)/gi,
+];
+
+/** Pointing an install at an expected index is configuration, not a package fetched from a URL. */
+const withoutExpectedIndexes = (raw: string) =>
+  raw.replace(/--(?:extra-)?index-url[ =]https:\/\/([\w.-]+)\S*/g, (flag, host) => (EXPECTED_REGISTRY.test(host) ? "" : flag));
+
+function detectForeignRegistry(raw: string): RawSignal[] {
+  for (const re of REGISTRY_REFERENCES) {
+    for (const m of raw.matchAll(re)) {
+      if (!EXPECTED_REGISTRY.test(m[1])) return [sig("foreign_registry", "Unexpected Package or Image Registry", "Supply Chain Attack", 0.5, excerpt(raw, m.index, m[0].length))];
+    }
+  }
+  return [];
+}
+
+// A manifest entry resolved from a repository or archive instead of a registry release.
+const SOURCE_DEPENDENCY = /(?:"(?!(?:repository|url|homepage|bugs|resolved|repo)")[@\w./-]+"\s*:\s*"|[\w.-]+[ \t]+@[ \t]+)((?:git\+[a-z]+:|git:|github:|https?:(?=[^"\s]*\.(?:tgz|tar\.gz)))[^"\s]*)/g;
+
+function detectSourceDependency(raw: string): RawSignal[] {
+  for (const m of raw.matchAll(SOURCE_DEPENDENCY)) {
+    if (/[#@](?:[0-9a-f]{40}|v?\d+\.\d+\.\d+)$/i.test(m[1])) continue; // pinned to a commit or release
+    return [sig("source_dependency", "Dependency From an Unpinned Source", "Supply Chain Attack", 0.4, excerpt(raw, m.index, m[0].length))];
+  }
+  return [];
+}
+
+// An editor or browser extension that skips its store: installed from a link or a message.
+const EXTENSION_PACKAGE = /\bvsix\b|\.(?:crx|xpi)\b|\b(?:browser|chrome|firefox|vs ?code|editor) extension\b/;
+const EXTENSION_INSTALL = /\b(?:install(?:ing|-extension)?|side-?load(?:ing)?|load unpacked)\b/;
+// Any web address that is not an extension store.
+const OFF_STORE_URL = "https?://(?!(?:marketplace\\.visualstudio\\.com|chromewebstore\\.google\\.com|chrome\\.google\\.com/webstore|addons\\.mozilla\\.org|microsoftedge\\.microsoft\\.com|open-vsx\\.org)\\b)";
+const HANDED_OVER = "(?:sent|shared|emailed|attached)";
+// The source has to be tied to the extension itself: a URL or a message merely mentioned nearby is not enough.
+const UNVETTED_SOURCE = new RegExp(
+  alt([
+    `${OFF_STORE_URL}\\S+\\.(?:vsix|crx|xpi)\\b`,
+    `\\b(?:from|via) (?:(?:the|this|an?) )?(?:link\\b|attachment\\b|e-?mail\\b|dm\\b|${OFF_STORE_URL})`,
+    `(?:\\bvsix|\\.(?:crx|xpi)|\\bextension) (?:(?:file|that) )?(?:(?:i|we) )?${HANDED_OVER}\\b`,
+    `\\b${HANDED_OVER} (?:you )?(?:an? |the |this )?(?:[\\w-]+ )?(?:\\.?vsix|crx|xpi|extension)\\b`,
+  ]),
+);
+
+function detectSideLoadedExtension(norm: string): RawSignal[] {
+  const ev = near(norm, EXTENSION_INSTALL, EXTENSION_PACKAGE, 120);
+  if (!ev || !near(norm, EXTENSION_PACKAGE, UNVETTED_SOURCE, 120)) return [];
+  return [sig("sideloaded_extension", "Side-loaded Extension", "Supply Chain Attack", 0.55, ev)];
+}
+
+const detectSupplyChain: Detector = (norm, raw) => [
+  ...detectTyposquat(raw),
+  ...detectUnpinnedAction(raw),
+  ...detectForeignRegistry(raw),
+  ...detectSourceDependency(raw),
+  ...detectSideLoadedExtension(norm),
+  ...runRules(withoutExpectedIndexes(raw), [
+    ["install_hook", "Malicious Install Hook", "Supply Chain Attack", 0.8, /"(?:pre|post)?install"\s*:\s*"[^"]*(?:curl|wget|node\s+-e|python3?\s+-c|bash|\bsh\s|powershell|eval|base64)/i],
     ["remote_package", "Package Installed from Arbitrary URL", "Supply Chain Attack", 0.4, /\b(?:pip3?|npm|pnpm|yarn|gem)\s+(?:install|i|add)\b[^\n]*(?:https?:\/\/(?!(?:github\.com|registry\.npmjs\.org|pypi\.org|files\.pythonhosted\.org)\b)|git\+https?:\/\/(?!github\.com))/i],
     ["insecure_registry", "Integrity Checks Disabled", "Supply Chain Attack", 0.4, /--trusted-host\b|--(?:extra-)?index-url\s+http:\/\/|registry\s*=?\s*http:\/\/|strict-ssl\s*=?\s*false|\bcurl\b[^\n]*\s(?:-k|--insecure)\b|GIT_SSL_NO_VERIFY|--allow-unauthenticated/i],
     ["actions_injection", "GitHub Actions Expression Injection", "Supply Chain Attack", 0.55, /run:[^\n]*\$\{\{\s*github\.event\.(?:issue|pull_request|comment|review|head_commit)\.[\w.]*(?:title|body|message|label|head_ref)[\w.]*\s*\}\}/i],
     ["actions_pwn_request", "Untrusted Checkout in pull_request_target", "Suspicious Repository", 0.5, /pull_request_target[\s\S]{0,800}ref:\s*\$\{\{\s*github\.event\.pull_request\.head\.(?:sha|ref)/i],
-  ]);
+  ]),
+];
 
 const DETECTORS: Detector[] = [
   detectPromptInjection,
