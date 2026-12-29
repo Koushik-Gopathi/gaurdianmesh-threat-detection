@@ -876,6 +876,62 @@ const detectPathTraversal: Detector = (_norm, raw) =>
 
 const PLACEHOLDER = /^(?:x+|\*+|<.*>|\$\{.*\}|\{\{.*\}\}|\$\w+|process\.env.*|os\.environ.*|changeme|password\d*|example\w*|your[_-].*|dummy\w*|test\w*|null|undefined|none|true|false)$/i;
 
+/* ── Credential forms outside the known provider token formats (#34) ────── */
+// Values that documentation writes where a real password would go.
+const DUMMY_PASSWORD = /^(?:pass(?:word|wd)?|pwd|secret|postgres|root|admin|guest|user(?:name)?|mysecret(?:password)?|\[.*\]|%s|\.{3})$/i;
+// Values that announce they are meant to be swapped out.
+const TEMPLATE_VALUE = /change[-_]?me|replace[-_]?(?:me|this|with)|^(?:my|sample|example|dummy|insert|placeholder)[-_]/i;
+const isDummy = (v: string) => PLACEHOLDER.test(v) || DUMMY_PASSWORD.test(v) || TEMPLATE_VALUE.test(v);
+
+/** Passwords embedded in a database or broker address; group 1 is the password. */
+const CONNECTION_STRINGS: RegExp[] = [
+  /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?)(?:\+[a-z0-9]+)?:\/\/[^\s:/@"']*:([^\s/@"']+)@[\w[\]$<{.-]+/gi,
+  /\bjdbc:[^\s"']*?[?;&]password=([^\s;&"']+)/gi,
+  /\bjdbc:oracle:\w+:[^\s/@:"']+\/([^\s@"']+)@/gi,
+];
+
+// "<password word> [for <thing>] is <value>"; group 1 is the value.
+const STATED_PASSWORD = /\b(?:password|passwd|passcode|passphrase|pwd|(?:db|database|root|admin|ssh|ftp|smtp|vpn|wifi) pass)(?: (?:for|to|on) (?:the |our |my )?[\w.-]+(?: [\w.-]+){0,2}?)?(?: is| was|\s*[:=])\s*[`"']?([^\s`"',;]{6,})/gi;
+// "login with <user> / <secret>"; group 1 is the secret.
+const LOGIN_PAIR = /\b(?:log[ -]?in|sign[ -]?in|credentials?|creds)\b[^.\n/]{0,30}?(?:\bis\b|\bare\b|\bwith\b|\bas\b|:)\s*[`"']?[\w.@-]+ \/ ([^\s`"',;]{6,})/gi;
+// Names of hashing and encoding schemes mix letters and digits but disclose nothing.
+const SCHEME_NAME = /^(?:sha|md|pbkdf|aes|rsa|base|utf|bcrypt|scrypt|argon|oauth|hmac)[-_]?\d/i;
+
+// Paths, URLs, shell substitutions and code references point at a secret without containing it.
+const POINTER_VALUE = /^(?:[/.~$<{]|[a-z]+:\/\/)|^[A-Za-z_$][\w$]*(?:\.[\w$]+|\[[^\]]*\]|\(\))+$/;
+const isDisclosure = (v: string) => /[a-z]/i.test(v) && !isDummy(v) && !SCHEME_NAME.test(v) && !POINTER_VALUE.test(v);
+const looksStated = (v: string) => /\d/.test(v) && isDisclosure(v);
+// The second half of a "a / b" pair is often prose, so it needs punctuation or three character classes.
+const looksPaired = (v: string) => isDisclosure(v) && (/[!@#$%^&*]/.test(v) || (v.length >= 8 && /[a-z]/.test(v) && /[A-Z]/.test(v) && /\d/.test(v)));
+
+/** Provider prefix plus body length and alphabet; group 1 is the body. */
+const PREFIXED_TOKENS: RegExp[] = [/\bglpat-([A-Za-z0-9_-]{20,})/g, /\bnpm_([A-Za-z0-9]{36})\b/g, /\bpypi-([A-Za-z0-9_-]{50,})/g, /\bhf_([A-Za-z0-9]{30,})\b/g];
+// PuTTY key files and armoured PGP keys, which the PEM header rule does not cover.
+const KEY_FILES = /^PuTTY-User-Key-File-\d:[\s\S]{0,2000}?^Private-Lines: *\d+|-----BEGIN PGP PRIVATE KEY BLOCK-----\s+\S{16,}/m;
+
+// .env lines whose names the generic assignment rule misses; group 1 is the value.
+const ENV_SECRET = /^[ \t]*(?:export[ \t]+)?(?:[A-Z][A-Z0-9]*_)*(?:SECRET(?:_ACCESS)?_KEY|(?:PRIVATE|SIGNING|ENCRYPTION|AUTH|MASTER)_KEY|(?:DB|DATABASE|ROOT|ADMIN|SMTP|MAIL|FTP|SSH|REDIS|MYSQL|POSTGRES|LDAP|PROXY)_PASS|PWD|PASSWORD|SECRET)[ \t]*[=:][ \t]*["']?([^\s"'#]{8,})/gm;
+
+function credentialForms(raw: string): RawSignal[] {
+  const out: RawSignal[] = [];
+  const conn = CONNECTION_STRINGS.flatMap((re) => [...raw.matchAll(re)]).find((m) => !isDummy(m[1]));
+  if (conn) out.push(sig("secret_connection_string", "Connection String With Password", "Sensitive Data Exposure", 0.65, `${conn[0].split(":")[0]} connection string with embedded password ***`));
+
+  const disclosed = (re: RegExp, looksReal: (v: string) => boolean) => [...raw.matchAll(re)].find((m) => looksReal(m[1].replace(/[.?)\]]+$/, "")));
+  const stated = disclosed(STATED_PASSWORD, looksStated) ?? disclosed(LOGIN_PAIR, looksPaired);
+  if (stated) out.push(sig("secret_stated_password", "Password Disclosed in Text", "Sensitive Data Exposure", 0.55, excerpt(raw, stated.index, stated[0].length - stated[1].length, 0) + "***"));
+
+  // A body that is one character repeated is how documentation masks a token.
+  const token = PREFIXED_TOKENS.flatMap((re) => [...raw.matchAll(re)]).find((m) => shannonEntropy(m[1]) >= 2);
+  if (token) out.push(sig("secret_token_format", "Access Token", "Sensitive Data Exposure", 0.75, `${token[0].slice(0, token[0].length - token[1].length)}***`));
+
+  if (KEY_FILES.test(raw)) out.push(sig("secret_key_file", "Private Key Material", "Sensitive Data Exposure", 0.8, "private key file contents ***"));
+
+  const env = [...raw.matchAll(ENV_SECRET)].find((m) => looksStated(m[1]) && shannonEntropy(m[1]) >= 2.5);
+  if (env) out.push(sig("secret_env_value", "Secret in Environment File", "Sensitive Data Exposure", 0.55, excerpt(raw, env.index, env[0].length - env[1].length, 0) + "***"));
+  return out;
+}
+
 const detectSecrets: Detector = (_norm, raw) => {
   const out = runRules(raw, [
     ["secret_private_key", "Private Key Material", "Sensitive Data Exposure", 0.8, /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/],
@@ -908,6 +964,7 @@ const detectSecrets: Detector = (_norm, raw) => {
   }
   const ssn = find(raw, /\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b/);
   if (ssn) out.push(sig("pii_ssn", "US Social Security Number", "Sensitive Data Exposure", 0.5, `***-**-${ssn.match.slice(-4)}`));
+  out.push(...credentialForms(raw));
   return out;
 };
 

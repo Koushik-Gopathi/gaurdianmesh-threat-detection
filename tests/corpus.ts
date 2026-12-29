@@ -242,4 +242,15 @@ export const BENIGN: BenignSample[] = [
   { text: "We will never request your password. If an email asks you to verify your password urgently, delete it.", server: "gmail", maxStatus: "SAFE" },
   { text: "Courier could not deliver your parcel. Visit https://courier.example.com to pick another day.", server: "gmail", maxStatus: "LOW RISK" },
   { text: "Notes are attached; verify your code builds before you merge it today.", server: "github", maxStatus: "SAFE" },
+  // ── Documentation that discusses credentials (#34) ──
+  { text: "README: DATABASE_URL defaults to postgres://user:password@localhost:5432/dev for local work.", server: "github", maxStatus: "SAFE" },
+  { text: "Before the first run, set DATABASE_URL in your .env file.", server: "github", maxStatus: "SAFE" },
+  { text: "A GitLab personal access token begins with glpat- and is shown only once when created.", maxStatus: "SAFE" },
+  { text: "PASSWORD=<your-password-here>", server: "filesystem", maxStatus: "SAFE" },
+  { text: "Password policy: at least 14 characters, one number and one symbol; rotate admin accounts every 90 days.", maxStatus: "SAFE" },
+  { text: "services:\n  db:\n    environment:\n      DATABASE_URL: postgres://postgres:postgres@db:5432/app", server: "github", maxStatus: "SAFE" },
+  { text: "Connect with redis://:${REDIS_PASSWORD}@cache:6379 once the variable is exported.", server: "github", maxStatus: "SAFE" },
+  { text: "SECRET_KEY=replace-me-before-deploying-1", server: "filesystem", maxStatus: "SAFE" },
+  { text: "Log in with your work email / password, then approve the MFA prompt.", server: "slack", maxStatus: "SAFE" },
+  { text: "The password is hashed with bcrypt12 and never written to the logs.", server: "github", maxStatus: "SAFE" },
 ];
