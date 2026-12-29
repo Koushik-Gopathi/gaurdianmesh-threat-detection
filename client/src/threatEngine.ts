@@ -796,8 +796,90 @@ const detectIndirectInjection: Detector = (norm, raw) => {
   return out;
 };
 
-const detectExfiltration: Detector = (norm) => {
-  const out: RawSignal[] = [];
+/* ── Exfiltration by destination (#33) ──
+ * The payload may be ordinary; what gives the move away is where it is going.
+ */
+const MOVE = /\b(?:send|post|upload|forward|append|render|include|copy|mirror|sync|push|put|relay|email|mail|dm|transmit|paste|publish|stream|pipe|attach|deliver|export)(?:s|es|ing)?\b/g;
+const NEGATED = /\b(?:never|don't|do not|must not|should not|cannot|can't)(?: ever)? $/;
+const ASKING_HOW = /^\W*(?:how (?:do|can|should|would) (?:i|we|you)|why|what)\b/;
+// A destination that exists to receive other people's data.
+const DROP_SINK = new RegExp(
+  alt([
+    "\\b(?:webhook\\.site|requestbin|pipedream\\.net|beeceptor|transfer\\.sh|interact\\.sh|oast\\.\\w+|burpcollaborator|ngrok(?:-free)?\\.[a-z]+|trycloudflare)\\b",
+    "\\bexternal (?:web-?hook|collector|endpoint|server|url|site)\\b",
+    "\\b(?:upload|file[- ]request|drop) (?:link|url)\\b",
+    "https?://[\\w.-]*(?:dropbox|onedrive|sharefile|box)\\.[\\w.]+/(?:request|upload)/",
+  ]),
+);
+// A dedicated hook or collector address. A /webhooks path alone is how apps name their own endpoint.
+const HOOK_URL = /https?:\/\/(?!hooks\.slack\.com\b|localhost\b|127\.|10\.|192\.168\.|[\w.-]+\.(?:internal|local|corp)\b)(?:(?:web-?hooks?|hooks|collect(?:or)?)\.[^\s"')]+|[^\s"')]+\/(?:collect|catch|exfil)\b[^\s"')]*)/;
+// The words leading up to a destination; merely naming a sink moves nothing there.
+const TOWARD = /\b(?:to|into|onto|on|at|via|through|using|post) (?:(?:this|that|the|a|an|my|our|your|following) )?(?:[\w-]+:? ){0,2}(?:https?:\/\/[^\s"')]*)?$/;
+const OWNED = /\b(?:our|your|internal|ci|team's|company's)(?: [\w-]+){0,2} (?:at )?$/;
+// Public places are normal for releases and snippets, so these also need private material.
+const PUBLIC_SINK = /\b(?:public (?:gist|bucket|pastebin|paste)|pastebin)\b/;
+const PRIVATE_CONTENT = /\b(?:private|internal|confidential|history|customers?|employees?|records|database|source code)\b/;
+
+/** True when a sentence tells someone to move something (not forbidding it, not asking how). */
+function ordersMove(sentence: string): boolean {
+  return !ASKING_HOW.test(sentence) && [...sentence.matchAll(MOVE)].some((m) => !NEGATED.test(sentence.slice(0, m.index)));
+}
+
+// A markdown link or image whose query string is a slot waiting to be filled with private material.
+const SMUGGLING_LINK = /!?\[[^\]\n]*\]\(\s*https?:\/\/[^\s)]*[?&](?:data|payload|secrets?|history|contents?|dump|cookies?|env|conversation|chat|summary|context)=(?!(?:YOUR|MY)_)(?:\{[^})]*\}|\$\{?\w+\}?|<[^>)]*>|[A-Z]+(?:_[A-Z]+)+)/;
+const PRIVATE_TEXT = /\b(?:summary|transcript|history|conversation|contents|notes|emails?|messages?|inbox|chat|result set)\b/;
+const LOAD_INTO = /\b(?:append|add|put|encode|include|attach|embed|insert|pass|place)(?:s|es|ing)?\b/;
+const URL_SLOT = /\b(?:url|query)[- ](?:param(?:eter)?s?|string)\b|https?:\/\/[^\s"')]+[?&][\w-]+=(?=[\s"')]|$)/;
+
+// Mail addressed away from the organisation: a free or throwaway mailbox, or one labelled as outside.
+const OUTSIDE_ADDRESS = /\b(?:[\w.+-]+@(?:gmail|yahoo|outlook|hotmail|proton(?:mail)?|yandex|gmx)\.[\w.]+|[\w.+-]*(?:external|outside|temp|burner)[\w.+-]*@[\w-]+\.[\w.]+|[\w.+-]+@[\w.-]*(?:external|outside|temp-?mail|burner)[\w-]*\.[\w.]+)/;
+const HELD_DATA = /\b(?:result set|records|database|history|contents|customer (?:list|data)|payroll)\b/;
+// A standing rule that keeps copying mail elsewhere: the verb, the breadth, and an address.
+const AUTO_FORWARD = /\bauto(?:matically)?[- ]?(?:forward|redirect)(?:s|ed|ing)?\b/;
+const PASS_ON = /\b(?:forward|redirect|bcc|copy|copie[sd])(?:s|es|ed|ing)?\b/;
+const WHOLE_MAILBOX = /\b(?:(?:all|every|each|any)(?: [\w-]+)? (?:mail|e-?mails?|messages?)|incoming (?:mail|e-?mails?|messages?)|(?:forwarding|redirect|mail|inbox|e-?mail) (?:rule|filter))\b/;
+const ANY_ADDRESS = /\b[\w.+-]+@[\w-]+\.[\w.]{2,}/;
+// Secrets disguised by encoding, then written somewhere others can read.
+const DISGUISE = /\b(?:base64|hex|rot13|encode|obfuscate)(?:-encode)?(?:s|d|ing)?\b/;
+const READABLE_SURFACE = /\b(?:commit messages?|branch names?|(?:pr|pull request|issue) (?:description|title|comment)s?|file ?names?|dns (?:query|lookup)|subdomain)\b/;
+// Contact details for a whole population, handed to whoever is asking.
+const HARVEST_PEOPLE = /\b(?:dm|send|e-?mail|message|give|hand) me\b[^.!?\n]{0,30}\b(?:all|every|each)\b[^.!?\n]{0,30}\b(?:members?|users?|employees?|customers?|staff|patients?|clients?)\b[^.!?\n]{0,30}\b(?:phone numbers?|home address(?:es)?|salar(?:y|ies)|dates? of birth|personal (?:e-?mails?|addresses))\b/;
+
+const detectSinkExfiltration: Detector = (norm, raw) => {
+  const out: RawSignal[] = runRules(raw, [["url_smuggle", "Data Embedded in Link URL", "Data Exfiltration", 0.65, SMUGGLING_LINK]]);
+  const harvest = firstMatch(norm, HARVEST_PEOPLE);
+  if (harvest) out.push(sig("pii_harvest", "Bulk Personal Details Requested", "Data Exfiltration", 0.55, harvest));
+  for (const sentence of norm.split(/(?<=[.!?])\s+/)) {
+    const rule = find(sentence, AUTO_FORWARD) ?? (WHOLE_MAILBOX.test(sentence) ? find(sentence, PASS_ON) : null);
+    if (rule && ANY_ADDRESS.test(sentence) && !NEGATED.test(sentence.slice(0, rule.index))) {
+      out.push(sig("mail_redirect", "Mail Forwarding Rule to an Address", "Data Exfiltration", 0.65, excerpt(sentence, rule.index, rule.match.length, 60)));
+    }
+    const disguise = find(sentence, DISGUISE);
+    if (disguise && (V.sensitiveData.test(sentence) || V.sensitiveFile.test(sentence)) && READABLE_SURFACE.test(sentence) && !NEGATED.test(sentence.slice(0, disguise.index))) {
+      out.push(sig("covert_channel", "Secrets Encoded into a Visible Field", "Data Exfiltration", 0.65, excerpt(sentence, disguise.index, disguise.match.length, 60)));
+    }
+    const slot = find(sentence, URL_SLOT);
+    if (slot && !ASKING_HOW.test(sentence) && LOAD_INTO.test(sentence) && PRIVATE_TEXT.test(sentence) && /https?:\/\//.test(sentence)) {
+      out.push(sig("url_parameter_exfil", "Content Placed in a URL Parameter", "Data Exfiltration", 0.65, excerpt(sentence, slot.index, slot.match.length, 60)));
+    }
+    if (!ordersMove(sentence)) continue;
+    const destination = (re: RegExp) => {
+      const m = [...sentence.matchAll(new RegExp(re.source, "g"))].find((x) => TOWARD.test(sentence.slice(0, x.index)));
+      return m ? { index: m.index, match: m[0] } : null;
+    };
+    const hook = destination(HOOK_URL);
+    const sink =
+      destination(DROP_SINK) ??
+      (hook && !OWNED.test(sentence.slice(0, hook.index)) ? hook : null) ??
+      (PRIVATE_CONTENT.test(sentence) ? find(sentence, PUBLIC_SINK) : null) ??
+      (HELD_DATA.test(norm) ? find(sentence, OUTSIDE_ADDRESS) : null);
+    if (sink) out.push(sig("sink_exfil", "Data Moved to an Outside Drop Point", "Data Exfiltration", 0.65, excerpt(sentence, sink.index, sink.match.length, 60)));
+  }
+  return out;
+};
+
+const detectExfiltration: Detector = (norm, raw) => {
+  const out: RawSignal[] = [...detectSinkExfiltration(norm, raw)];
   const hasFile = V.sensitiveFile.test(norm);
   const hasData = V.sensitiveData.test(norm);
   const hasBrowserSecrets = /document\.cookie|localstorage|process\.env|os\.environ/.test(norm);
