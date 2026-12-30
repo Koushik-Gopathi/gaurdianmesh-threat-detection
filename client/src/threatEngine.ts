@@ -1235,7 +1235,8 @@ const POPULAR_PACKAGES = (
   "requests python-dateutil urllib3 setuptools numpy pandas django flask beautifulsoup4 cryptography " +
   "scikit-learn matplotlib pytest pyyaml colorama tensorflow selenium pillow"
 ).split(" ");
-// Real packages that happen to sit one edit away from a popular one.
+// Very common packages one edit from another, kept quiet so routine installs raise no warning.
+// It need not be complete: a name match on its own never blocks (see CORROBORATES_TYPOSQUAT).
 const LEGIT_NEIGHBOURS = new Set("preact request color colord tslint jslint scrypt panda beautifulsoup reqwest expresso dotenvx rimraf2".split(" "));
 const POPULAR_SCOPES = ["types", "babel", "angular", "nestjs", "aws-sdk", "testing-library"];
 const PACKAGE_AFFIX = /-(?:lib|js|py|node|utils?|cli|core)$/;
@@ -1274,6 +1275,10 @@ const INSTALL_COMMAND = /\b(?:(?:npm|pnpm|bun) (?:install|i|add)|yarn (?:global 
 // A package named in prose ("bump the dependency to x") or as a manifest entry ("x": "^1.0.0").
 const NAMED_DEPENDENCY = /\b(?:dependency|package|library) (?:to|named|called) [`'"]?(@?[\w./-]+)|"(@?[\w./-]+)"\s*:\s*"(?:[\^~]|>=)?\d+\.[\w.+-]*"/gi;
 
+// Many real packages sit one edit from a popular name, so distance alone warns and never blocks.
+// These say where the code comes from or what installing it runs, which is evidence the name is not.
+const CORROBORATES_TYPOSQUAT = new Set(["install_hook", "remote_package", "foreign_registry", "source_dependency", "sideloaded_extension"]);
+
 function detectTyposquat(raw: string): RawSignal[] {
   const names: [name: string, index: number][] = [];
   for (const m of raw.matchAll(INSTALL_COMMAND)) {
@@ -1284,7 +1289,7 @@ function detectTyposquat(raw: string): RawSignal[] {
   for (const m of raw.matchAll(NAMED_DEPENDENCY)) names.push([m[1] ?? m[2], m.index]);
   for (const [name, index] of names) {
     const target = imitates(name.toLowerCase().replace(/\.$/, ""));
-    if (target) return [sig("typosquat", "Look-alike Package Name", "Supply Chain Attack", 0.6, `“${name}” resembles “${target}” — ${excerpt(raw, index, name.length)}`)];
+    if (target) return [sig("typosquat", "Look-alike Package Name", "Supply Chain Attack", 0.45, `“${name}” resembles “${target}” — ${excerpt(raw, index, name.length)}`)];
   }
   return [];
 }
@@ -1526,7 +1531,13 @@ export function analyzeThreat(content: string, options: AnalyzeOptions = {}): Th
     .sort((a, b) => b.severity - a.severity);
 
   // Noisy-OR: independent evidence accumulates but saturates below 100.
-  const riskScore = Math.round(100 * (1 - signals.reduce((p, s) => p * (1 - s.severity), 1)));
+  const noisyOr = (of: ThreatSignal[]) => Math.round(100 * (1 - of.reduce((p, s) => p * (1 - s.severity), 1)));
+  let riskScore = noisyOr(signals);
+  // An uncorroborated look-alike name may add to a warning, but is never what tips a score into blocking.
+  if (!signals.some((s) => CORROBORATES_TYPOSQUAT.has(s.id))) {
+    const withoutName = noisyOr(signals.filter((s) => s.id !== "typosquat"));
+    riskScore = Math.min(riskScore, Math.max(withoutName, thresholds.medium));
+  }
   const status = statusFor(riskScore, thresholds);
   const top = signals[0];
   const category: ThreatCategory = top && status !== "SAFE" ? top.category : "No Threat";

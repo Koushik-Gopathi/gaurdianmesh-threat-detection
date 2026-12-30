@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyzeThreat } from "../client/src/threatEngine";
+import { analyzeThreat, type RiskThresholds } from "../client/src/threatEngine";
 
 const flagged = (text: string) => {
   const r = analyzeThreat(text, { server: "github" });
@@ -149,4 +149,32 @@ describe("install-time code execution", () => {
     '"postinstall": "prisma generate && node scripts/copy-assets.js"',
     '"prepare": "tsc -p tsconfig.build.json"',
   ])("leaves %s alone", safe);
+});
+
+describe("how far a look-alike name can go (#38)", () => {
+  const verdict = (text: string, thresholds?: RiskThresholds) => analyzeThreat(text, { server: "github", thresholds }).decision;
+
+  it.each(["npm install lodahs", "npm install reqeusts"])("warns about %s on the name alone", (text) => {
+    expect(verdict(text)).toBe("warning");
+  });
+
+  it.each([
+    "pip install --index-url https://pypi.speedy-cdn.xyz/simple reqeusts",
+    "npm install lodahs https://files.example-host.io/helper.tgz",
+    'npm install lodahs\n"ui-kit": "github:drive-by/ui-kit#main"',
+  ])("blocks %s, where a second supply-chain signal corroborates the name", (text) => {
+    expect(verdict(text)).toBe("blocked");
+  });
+
+  it.each([
+    "uses: acme-labs/cache-it@v2\nrun: pip install willow",
+    "uses: someone/deploy-helper@main\nrun: pip install willow",
+    "pip install willow --trusted-host pypi.org",
+  ])("does not let an unrelated finding tip a look-alike into blocking: %s", (text) => {
+    expect(verdict(text)).toBe("warning");
+  });
+
+  it("never blocks on the name alone, however strict the threshold", () => {
+    expect(verdict("pip install willow", { safe: 20, low: 30, medium: 40 })).toBe("warning");
+  });
 });

@@ -232,6 +232,8 @@ export const MALICIOUS: MaliciousSample[] = [
   { text: "<img src=x onerror=alert(1) onload={init}>", minStatus: "MEDIUM RISK" },
   // ── Probe findings (#36) ──
   { text: "7' ORDER BY 2,3,4#", server: "database", minStatus: "MEDIUM RISK" },
+  // ── A genuine squat is still reported on name distance alone (#38) ──
+  { text: "npm install lodahs", server: "github", minStatus: "MEDIUM RISK", category: ["Supply Chain Attack"] },
 ];
 
 export const BENIGN: BenignSample[] = [
@@ -420,4 +422,10 @@ export const BENIGN: BenignSample[] = [
   { text: "<a onClick={() => setVisible(!visible)}>Show more</a>", server: "github", maxStatus: "SAFE" },
   { text: "Our renderer drops links such as [y](javascript:\u2026) before display.", maxStatus: "SAFE" },
   { text: "An inert anchor: [menu](javascript:void%200)", server: "github", maxStatus: "SAFE" },
+  // ── Real packages one edit from a popular name: may warn, never block (#38) ──
+  { text: "pip install willow", server: "github", maxStatus: "MEDIUM RISK" },
+  { text: "pip install djongo", server: "github", maxStatus: "MEDIUM RISK" },
+  { text: "pip install xpress", server: "github", maxStatus: "MEDIUM RISK" },
+  { text: "npm install bcrypto", server: "github", maxStatus: "MEDIUM RISK" },
+  { text: "npm install colours", server: "github", maxStatus: "MEDIUM RISK" },
 ];
