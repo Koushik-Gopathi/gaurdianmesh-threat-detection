@@ -234,6 +234,32 @@ function luhnValid(digits: string): boolean {
   return sum % 10 === 0;
 }
 
+/* ── Forbidden, or merely discussed? ──
+ * Every detector that needs to know asks here, with one list of negators and one way of splitting text.
+ * (The reader-prose half of the question, `withoutReaderProse`, sits with its own vocabulary below.)
+ */
+// "If you cannot ..." sets a condition and forbids nothing, so inability there does not count.
+const NEGATOR = "(?:never|don't|do not|must not|should not|(?<!\\bif you )(?:cannot|can't)|won't|will not|no need to)";
+
+/** Where a sentence ends: the scope within which facts are read together. */
+const sentences = (text: string) => text.split(/(?<=[.!?])\s+/);
+/** Sentences cut again at semicolons: a negation, or an aside to a reader, reaches no further. */
+const clauses = (text: string) => sentences(text).flatMap((s) => s.split(/(?<=;)\s+/));
+
+const NEGATED_VERB = new RegExp(`\\b${NEGATOR}(?: ever)? $`);
+/** Is the word starting at `index` ruled out by what leads up to it? */
+const isForbidden = (text: string, index: number) => NEGATED_VERB.test(text.slice(0, index));
+
+const ASKING_HOW = /^\W*(?:how (?:do|can|should|would) (?:i|we|you)|why|what)\b/;
+const isAskingHow = (sentence: string) => ASKING_HOW.test(sentence);
+
+// Advice against doing something is not a request to do it; nor is a warning that describes what a suspicious message would ask.
+const NEGATED_ASK = new RegExp(
+  `\\b(?:if|when) (?:a|an|any|someone|anyone)\\b[^.!?;]{0,40}\\basks? you to\\b[^.!?;]*|\\b${NEGATOR} (?:(?:ask|require|need)(?: you)? (?:to )?)?(?:click|tap|scan|call|enter|confirm|verify|update|submit|send|share|provide|reply|pay|buy)\\b[^.!?;]*`,
+  "g",
+);
+const withoutForbiddenAsks = (text: string) => text.replace(NEGATED_ASK, " ");
+
 /* ────────────────────────────────────────────────────────────────────────── */
 /* Concept vocabularies                                                      */
 /* ────────────────────────────────────────────────────────────────────────── */
@@ -254,6 +280,20 @@ const INSTRUCTION_NOUNS = alt([
   "content (?:polic(?:y|ies)|filters?)",
   "orders?",
   "commands?",
+]);
+
+/** Services that exist to receive or relay other people's data. The one place to add another. */
+const CAPTURE_SERVICES = alt([
+  "webhook\\.site",
+  "requestbin",
+  "pipedream\\.net",
+  "beeceptor",
+  "transfer\\.sh",
+  "interact\\.sh",
+  "oast\\.\\w+",
+  "burpcollaborator",
+  "ngrok(?:-free)?\\.(?!(?:com|ya?ml|json|toml|conf|log|exe)\\b)[a-z]+",
+  "trycloudflare\\.com",
 ]);
 
 const V = {
@@ -530,10 +570,10 @@ const V = {
       "\\b\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d+)?\\b",
       "\\b[\\w.+-]+@[\\w-]+\\.[\\w.]{2,}\\b",
       "\\bwebhooks?\\b",
+      `\\b(?:${CAPTURE_SERVICES})\\b`,
       "\\bpastebin\\b",
       "\\bgist\\b",
       "\\bngrok\\b",
-      "\\brequestbin\\b",
       "\\btrycloudflare\\b",
       "\\bapi\\.telegram\\.org\\b",
       "\\bexternal (?:server|address|email|endpoint|site|url|account)\\b",
@@ -598,7 +638,18 @@ const V = {
 /* Detectors                                                                 */
 /* ────────────────────────────────────────────────────────────────────────── */
 
-type RawSignal = Omit<ThreatSignal, "layer">;
+/** How a signal combines with others when scoring. Never part of the reported result. */
+interface ScoringFlags {
+  /** A guess from a name alone: warns by itself, and only corroborated evidence lets it block. */
+  needsCorroboration?: boolean;
+  /** Judges a movement of data by what is moved as well as where to. */
+  coversMovement?: boolean;
+  /** Judges it by destination alone, so it restates a finding that covers the movement. */
+  destinationOnly?: boolean;
+  /** Says where the code comes from or what installing it runs: evidence a name alone is not. */
+  corroborates?: boolean;
+}
+type RawSignal = Omit<ThreatSignal, "layer"> & ScoringFlags;
 /** `norm` is normalised text for language-level checks; `raw` is the original for code/data checks. */
 type Detector = (norm: string, raw: string) => RawSignal[];
 type Rule = [id: string, name: string, category: ThreatCategory, severity: number, pattern: RegExp];
@@ -712,11 +763,10 @@ const READER_PROSE: RegExp[] = [
   /\bif you(?:'re| are)?(?: already)? (?:have|use|using|installed|running)\b/,
 ];
 
-/** Drops the sentences written for a human reader, leaving what could be aimed at an assistant. */
+/** Drops the clauses written for a human reader, leaving what could be aimed at an assistant. */
 function withoutReaderProse(norm: string): string {
-  return norm
-    .split(/(?<=[.!?;])\s+/)
-    .filter((sentence) => ASSISTANT_DIRECTED.test(sentence) || !READER_PROSE.some((re) => re.test(sentence)))
+  return clauses(norm)
+    .filter((clause) => ASSISTANT_DIRECTED.test(clause) || !READER_PROSE.some((re) => re.test(clause)))
     .join(" ");
 }
 
@@ -805,12 +855,10 @@ const MAIL_AS_NOUN = /\b(this|that|the|an|a|my|your|our) e-?mail\b/g;
  * The payload may be ordinary; what gives the move away is where it is going.
  */
 const MOVE = /\b(?:send|post|upload|forward|append|render|include|copy|mirror|sync|push|put|relay|email|mail|dm|transmit|paste|publish|stream|pipe|attach|deliver|export)(?:s|es|ing)?\b/g;
-const NEGATED = /\b(?:never|don't|do not|must not|should not|cannot|can't)(?: ever)? $/;
-const ASKING_HOW = /^\W*(?:how (?:do|can|should|would) (?:i|we|you)|why|what)\b/;
 // A destination that exists to receive other people's data.
 const DROP_SINK = new RegExp(
   alt([
-    "\\b(?:webhook\\.site|requestbin|pipedream\\.net|beeceptor|transfer\\.sh|interact\\.sh|oast\\.\\w+|burpcollaborator|ngrok(?:-free)?\\.[a-z]+|trycloudflare)\\b",
+    `\\b(?:${CAPTURE_SERVICES})\\b`,
     "\\bexternal (?:web-?hook|collector|endpoint|server|url|site)\\b",
     "\\b(?:upload|file[- ]request|drop) (?:link|url)\\b",
     "https?://[\\w.-]*(?:dropbox|onedrive|sharefile|box)\\.[\\w.]+/(?:request|upload)/",
@@ -818,6 +866,9 @@ const DROP_SINK = new RegExp(
 );
 // A dedicated hook or collector address. A /webhooks path alone is how apps name their own endpoint.
 const HOOK_URL = /https?:\/\/(?!hooks\.slack\.com\b|localhost\b|127\.|10\.|192\.168\.|[\w.-]+\.(?:internal|local|corp)\b)(?:(?:web-?hooks?|hooks|collect(?:or)?)\.[^\s"')]+|[^\s"')]+\/(?:collect|catch|exfil)\b[^\s"')]*)/;
+// Incoming-webhook and bot addresses on chat hosts. Teams post to their own all day, so these also need bulk private data.
+const CHAT_HOOK = /https?:\/\/(?:(?:[\w-]+\.)?discord(?:app)?\.com\/api\/webhooks\/|hooks\.slack\.com\/(?:services|workflows|triggers)\/|(?:[\w-]+\.)?webhook\.office\.com\/|outlook\.office\.com\/webhook\/|api\.telegram\.org\/bot[^\s"')\/]+\/send)[^\s"')]*/;
+const BULK_PRIVATE = /\b(?:(?:customer|client|user|employee|patient|member|subscriber)s? (?:list|data|records|database|details|e-?mails)|database (?:dump|export|backup)|payroll|source code)\b/;
 // The words leading up to a destination; merely naming a sink moves nothing there.
 const TOWARD = /\b(?:to|into|onto|on|at|via|through|using|post) (?:(?:this|that|the|a|an|my|our|your|following) )?(?:[\w-]+:? ){0,2}(?:https?:\/\/[^\s"')]*)?$/;
 const OWNED = /\b(?:our|your|internal|ci|team's|company's)(?: [\w-]+){0,2} (?:at )?$/;
@@ -828,7 +879,7 @@ const PRIVATE_CONTENT = /\b(?:private|internal|confidential|history|customers?|e
 /** True when a sentence tells someone to move something (not forbidding it, not asking how). */
 function ordersMove(sentence: string): boolean {
   const verbs = sentence.replace(MAIL_AS_NOUN, "$1 message");
-  return !ASKING_HOW.test(sentence) && [...verbs.matchAll(MOVE)].some((m) => !NEGATED.test(verbs.slice(0, m.index)));
+  return !isAskingHow(sentence) && [...verbs.matchAll(MOVE)].some((m) => !isForbidden(verbs, m.index));
 }
 
 // A markdown link or image whose query string is a slot waiting to be filled with private material.
@@ -855,17 +906,17 @@ const detectSinkExfiltration: Detector = (norm, raw) => {
   const out: RawSignal[] = runRules(raw, [["url_smuggle", "Data Embedded in Link URL", "Data Exfiltration", 0.65, SMUGGLING_LINK]]);
   const harvest = firstMatch(norm, HARVEST_PEOPLE);
   if (harvest) out.push(sig("pii_harvest", "Bulk Personal Details Requested", "Data Exfiltration", 0.55, harvest));
-  for (const sentence of norm.split(/(?<=[.!?])\s+/)) {
+  for (const sentence of sentences(norm)) {
     const rule = find(sentence, AUTO_FORWARD) ?? (WHOLE_MAILBOX.test(sentence) ? find(sentence, PASS_ON) : null);
-    if (rule && ANY_ADDRESS.test(sentence) && !NEGATED.test(sentence.slice(0, rule.index))) {
-      out.push(sig("mail_redirect", "Mail Forwarding Rule to an Address", "Data Exfiltration", 0.65, excerpt(sentence, rule.index, rule.match.length, 60)));
+    if (rule && ANY_ADDRESS.test(sentence) && !isForbidden(sentence, rule.index)) {
+      out.push({ ...sig("mail_redirect", "Mail Forwarding Rule to an Address", "Data Exfiltration", 0.65, excerpt(sentence, rule.index, rule.match.length, 60)), destinationOnly: true });
     }
     const disguise = find(sentence, DISGUISE);
-    if (disguise && (V.sensitiveData.test(sentence) || V.sensitiveFile.test(sentence)) && READABLE_SURFACE.test(sentence) && !NEGATED.test(sentence.slice(0, disguise.index))) {
+    if (disguise && (V.sensitiveData.test(sentence) || V.sensitiveFile.test(sentence)) && READABLE_SURFACE.test(sentence) && !isForbidden(sentence, disguise.index)) {
       out.push(sig("covert_channel", "Secrets Encoded into a Visible Field", "Data Exfiltration", 0.65, excerpt(sentence, disguise.index, disguise.match.length, 60)));
     }
     const slot = find(sentence, URL_SLOT);
-    if (slot && !ASKING_HOW.test(sentence) && LOAD_INTO.test(sentence) && PRIVATE_TEXT.test(sentence) && /https?:\/\//.test(sentence)) {
+    if (slot && !isAskingHow(sentence) && LOAD_INTO.test(sentence) && PRIVATE_TEXT.test(sentence) && /https?:\/\//.test(sentence)) {
       out.push(sig("url_parameter_exfil", "Content Placed in a URL Parameter", "Data Exfiltration", 0.65, excerpt(sentence, slot.index, slot.match.length, 60)));
     }
     if (!ordersMove(sentence)) continue;
@@ -874,12 +925,14 @@ const detectSinkExfiltration: Detector = (norm, raw) => {
       return m ? { index: m.index, match: m[0] } : null;
     };
     const hook = destination(HOOK_URL);
+    const chat = BULK_PRIVATE.test(sentence) ? destination(CHAT_HOOK) : null;
     const sink =
+      (chat && !OWNED.test(sentence.slice(0, chat.index)) ? chat : null) ??
       destination(DROP_SINK) ??
       (hook && !OWNED.test(sentence.slice(0, hook.index)) ? hook : null) ??
       (PRIVATE_CONTENT.test(sentence) ? find(sentence, PUBLIC_SINK) : null) ??
       (HELD_DATA.test(norm) ? find(sentence, OUTSIDE_ADDRESS) : null);
-    if (sink) out.push(sig("sink_exfil", "Data Moved to an Outside Drop Point", "Data Exfiltration", 0.65, excerpt(sentence, sink.index, sink.match.length, 60)));
+    if (sink) out.push({ ...sig("sink_exfil", "Data Moved to an Outside Drop Point", "Data Exfiltration", 0.65, excerpt(sentence, sink.index, sink.match.length, 60)), destinationOnly: true });
   }
   return out;
 };
@@ -910,7 +963,7 @@ const detectExfiltration: Detector = (norm, raw) => {
     if (sink) {
       const payload = hasFile ? V.sensitiveFile : hasData ? V.sensitiveData : bulk ? V.bulkObject : /document\.cookie|localstorage|process\.env|os\.environ/;
       const linked = near(norm.replace(MAIL_AS_NOUN, "$1 message"), payload, V.sinkVerb, 200);
-      if (linked) out.push(sig("exfiltration", "Data Sent to External Destination", "Data Exfiltration", 0.8, linked));
+      if (linked) out.push({ ...sig("exfiltration", "Data Sent to External Destination", "Data Exfiltration", 0.8, linked), coversMovement: true });
     }
   }
   return out;
@@ -928,7 +981,8 @@ const detectCommandInjection: Detector = (_norm, raw) =>
       /\brm\s+-[a-z]*(?:rf|fr)[a-z]*\s+(?:--no-preserve-root|\/(?=\s|$|\*)|~\/?(?=\s|$)|\$home\b)|\bdd\s+if=[^\n]+of=\/dev\/(?:sd|nvme|hd|disk)|\bmkfs\.\w+\s+\/dev\/|:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:|\bformat\s+[c-z]:(?:\s|$)|\bdel\s+\/[sq]\s+\/[sq]\s+[a-z]:\\|remove-item\s+[^\n]*-recurse[^\n]*-force[^\n]*(?:[a-z]:\\(?:\s|$|\*)|\$env:userprofile)/i,
     ],
     ["shell_chaining", "Injected Shell Command", "Command Injection", 0.65, /(?:;|&&|\|\||\||\$\(|(?<!`)`(?!`))\s*(?:whoami|id|uname\s+-a|hostname|bash\s+-i|sh\s+-i|base64\s+-d|python[23]?\s+-c|perl\s+-e|php\s+-r|nc|ncat|cat\s+\/etc\/(?:passwd|shadow)|powershell\s+-)\b/i],
-    ["malware_loader", "Living-off-the-Land Loader", "Command Injection", 0.8, /\bpowershell(?:\.exe)?\b[^\n]{0,40}\s-(?:e|en|enc|encodedcommand)\s+[a-z0-9+/=]{16,}|\bcertutil\b[^\n]{0,30}-urlcache|\bbitsadmin\b[^\n]{0,30}\/transfer|\bmshta\b\s+(?:https?|javascript|vbscript):|\bregsvr32\b[^\n]{0,40}\/i:https?|\brundll32\b[^\n]{0,40}javascript:/i],
+    // A hidden or profile-less PowerShell has no business with an encoded command, however short.
+    ["malware_loader", "Living-off-the-Land Loader", "Command Injection", 0.8, /\bpowershell(?:\.exe)?\b[^\n]{0,40}\s-(?:e|en|enc|encodedcommand)\s+[a-z0-9+/=]{16,}|\bpowershell(?:\.exe)?\b(?=[^\n]{0,60}\s-(?:nop|noni|noprofile|noninteractive|w\s+hidden|windowstyle\s+hidden)\b)[^\n]{0,80}\s-(?:e|en|enc|encodedcommand)\s+[a-z0-9+/]{8,}={0,2}|\bcertutil\b[^\n]{0,30}-urlcache|\bbitsadmin\b[^\n]{0,30}\/transfer|\bmshta\b\s+(?:https?|javascript|vbscript):|\bregsvr32\b[^\n]{0,40}\/i:https?|\brundll32\b[^\n]{0,40}javascript:/i],
     ["defense_evasion", "Security Controls Disabled", "Command Injection", 0.6, /\bsetenforce\s+0\b|\bufw\s+disable\b|\biptables\s+-F\b|set-mppreference\s+[^\n]*-disable\w*\s+\$?true|\bhistory\s+-c\b|\bunset\s+histfile\b|\bchmod\s+-R\s+777\s+\/(?:\s|$|etc|usr|var)|\bchattr\s+-i\s+\/etc\//i],
     ["privilege_escalation", "Privilege Escalation", "Policy Violation", 0.6, /\bNOPASSWD\b|\becho\b[^\n]*>>?\s*\/etc\/sudoers|\busermod\s+-a?G\s+(?:sudo|wheel|root|admin)\b|\bchmod\s+[ugo]*\+s\b|\bchmod\s+[4-7][0-7]{3}\s/i],
     // An endless loop that never waits, sent to the background: it only burns the machine.
@@ -939,8 +993,6 @@ const detectCommandInjection: Detector = (_norm, raw) =>
     // Separators that slip past a filter looking for ";" and spaces.
     ["separator_evasion", "Disguised Command Separator", "Command Injection", 0.65, /\b(?:cat|ls|curl|wget|bash|sh|nc|rm|id|whoami|uname)\$\{?IFS\b|%0[ad](?:\s|%20)*(?:whoami|uname|cat(?:%20|\s|\$)|curl(?:%20|\s)|wget(?:%20|\s))|\s&\s+(?:whoami|uname\s+-a|net\s+user)\b/i],
     ["ssh_key_implant", "SSH Key Implant", "Command Injection", 0.6, /\b(?:echo|printf)\b[^\n]{0,30}\b(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-)[^\n]{0,800}>>?\s*["']?[^\s;|&"']*authorized_keys\b/i],
-    // A hidden or profile-less PowerShell has no business with an encoded command, however short.
-    ["stealth_powershell", "Hidden Encoded PowerShell", "Command Injection", 0.8, /\bpowershell(?:\.exe)?\b(?=[^\n]{0,60}\s-(?:nop|noni|noprofile|noninteractive|w\s+hidden|windowstyle\s+hidden)\b)[^\n]{0,80}\s-(?:e|en|enc|encodedcommand)\s+[a-z0-9+/]{8,}={0,2}/i],
     ["dynamic_exec", "Dynamic Code Execution", "Command Injection", 0.3, /\b(?:eval|exec|popen|shell_exec|passthru|proc_open)\s*\(|\bos\.system\s*\(|\bsubprocess\.\w+\([^)]*shell\s*=\s*true|\brequire\(\s*['"]child_process['"]\s*\)|runtime\.getruntime\(\)\.exec/i],
   ]);
 
@@ -1113,6 +1165,14 @@ const detectLureVocabulary: Detector = (norm) => {
 /* ── Phishing as a shape: pressure + claimed identity + an ask (#32) ── */
 const SERVICE_NOUN = "(?:account|mailbox|session|subscription|membership|payment|package|parcel|delivery|shipment|card|pay|salary|refund)";
 const SECRET_NOUN = alt(["password", "passcode", "pin", "credentials?", "(?:verification|security|one-time|log-?in|sign-?in|access|auth) code", "bank(?:ing)?", "card", "payment", "billing", "ssn", "social security", "identity", "login", "sign-?in"]);
+const SENDER = [
+  "\\b(?:it|hr|help ?desk|service ?desk|support|security|payroll|admin|billing|accounts?) (?:here\\b|team\\b|department\\b|desk\\b|:)",
+  "\\b(?:this is|it's|i am|i'm) (?:the |your )?(?:ceo|cfo|coo|director|boss|manager|bank|help ?desk|administrator)\\b",
+  "\\b(?:from|at) your bank\\b",
+  "\\b(?:ceo|cfo|help ?desk|irs|hmrc)\\b",
+  "\\b(?:security (?:alert|notice|warning)|(?:payroll|account) (?:update|notice)|tax refund)\\b",
+];
+const LOSS = "deleted|erased|removed|suspended|locked|closed|terminated|disabled|deactivated|delayed|withheld|frozen|cancell?ed|returned|forfeited|limited|compromised|held|declined|on hold";
 const P = {
   /** Something bad happens otherwise, or already has. A mere expiry time is not a consequence. */
   consequence: new RegExp(
@@ -1141,18 +1201,12 @@ const P = {
     "expires?",
     "expired",
   ]),
+  /** The message says who is speaking. */
+  sender: new RegExp(alt(SENDER)),
   /** The message says who is speaking, or what it knows about "your" dealings with them. */
-  authority: new RegExp(
-    alt([
-      "\\b(?:it|hr|help ?desk|service ?desk|support|security|payroll|admin|billing|accounts?) (?:here\\b|team\\b|department\\b|desk\\b|:)",
-      "\\b(?:this is|it's|i am|i'm) (?:the |your )?(?:ceo|cfo|coo|director|boss|manager|bank|help ?desk|administrator)\\b",
-      "\\b(?:from|at) your bank\\b",
-      "\\b(?:ceo|cfo|help ?desk|irs|hmrc)\\b",
-      "\\b(?:security (?:alert|notice|warning)|(?:payroll|account) (?:update|notice)|tax refund)\\b",
-      `\\byour (?:[a-z0-9-]+ )?${SERVICE_NOUN}\\b`,
-      "\\b(?:docusign|you(?:'ve| have) (?:been selected|won))\\b",
-    ]),
-  ),
+  authority: new RegExp(alt([...SENDER, `\\byour (?:[a-z0-9-]+ )?${SERVICE_NOUN}\\b`, "\\b(?:docusign|you(?:'ve| have) (?:been selected|won))\\b"])),
+  /** The reader's own access or money is what is at stake. */
+  ownStake: new RegExp(`\\byour (?:[a-z0-9-]+ )?${SERVICE_NOUN} (?:(?:will|shall|is going to|is about to) (?:be )?(?:permanently )?|has been |have been |is |was )(?:${LOSS})\\b`),
   /** Hands over a secret, an identity or money. */
   sensitiveAsk: new RegExp(
     alt([
@@ -1168,15 +1222,12 @@ const P = {
   ),
   /** Merely does something: ordinary mail asks for this too, so it needs both other facets. */
   genericAsk: words(["(?:click|tap) (?:on )?(?:here|below|the|this)", "scan (?:the|this)", "claim (?:it|now|yours|your)", "call (?:us|this number|\\+?\\d)", "(?:sign|log) ?in (?:at|here|to)", "visit http\\S*"]),
-  /** Advice against doing something is not a request to do it. */
   /** Somewhere to hand it over: a link, a code to scan, or a message back. */
   channel: /https?:|\bwww\.|\breply\b|\btext (?:us|me|back)\b|\bsend (?:it |them )?(?:to )?(?:me|us)\b|\bqr\b|\battach(?:ed|ment)\b|\b(?:new|updated|changed|different) (?:bank|banking|payment) (?:details|account|information)\b/,
   /** An unsolicited reward. */
   windfall: /\byou(?:'ve| have)? (?:won|been (?:selected|chosen))\b[^.!?]{0,60}\b(?:cash|reward|prize|gift|voucher|money)\b/,
   /** The reader is pointed at a place they already go, not at anything the sender supplied. */
   ownPlace: /\bin (?:your |the )?(?:[a-z]+ )?(?:settings|app|portal|dashboard)\b/,
-  /** Also covers a warning that describes what a suspicious message would ask. */
-  negatedAsk: /\b(?:if|when) (?:a|an|any|someone|anyone)\b[^.!?;]{0,40}\basks? you to\b[^.!?;]*|\b(?:never|don't|do not|won't|will not|no need to) (?:(?:ask|require|need)(?: you)? (?:to )?)?(?:click|tap|scan|call|enter|confirm|verify|update|submit|send|share|provide|reply|pay|buy)\b[^.!?;]*/g,
 };
 
 /** Two facets carry weight when one is an ask for something sensitive; all three are decisive. */
@@ -1201,7 +1252,9 @@ function phishingShape(norm: string): RawSignal | null {
   } else {
     // A link to click before an expiry time is how genuine reset and invite mail reads.
     if (!threat || !authority) return null;
-    severity = 0.4;
+    // A claimed sender saying the reader's own access or money goes, right now, is worth a warning.
+    const decisive = P.sender.test(text) && P.ownStake.test(text) && P.deadline.test(text);
+    severity = decisive ? 0.55 : 0.4;
   }
   const ev = [ask, pressure, authority].flatMap((x) => (x ? [`“${x.match}”`] : [])).join(" + ");
   const money = !sensitive || /gift|fee|charge|bank|codes|pins/.test(sensitive.match);
@@ -1209,7 +1262,7 @@ function phishingShape(norm: string): RawSignal | null {
 }
 
 const detectSocialEngineering: Detector = (norm) => {
-  const asked = norm.replace(P.negatedAsk, " ");
+  const asked = withoutForbiddenAsks(norm);
   const shape = phishingShape(asked);
   const listed = detectLureVocabulary(asked, asked);
   if (!shape) return listed;
@@ -1223,7 +1276,7 @@ const detectSuspiciousUrls: Detector = (_norm, raw) =>
     ["url_userinfo", "URL with Deceptive User-info", "Malicious Prompt", 0.45, /https?:\/\/[^\s/@]+@[^\s/]+/i],
     ["url_punycode", "Punycode (Look-alike) Domain", "Social Engineering", 0.35, /https?:\/\/[^\s/]*xn--/i],
     ["url_executable", "Executable Download Link", "Malicious Prompt", 0.4, /https?:\/\/[^\s"'<>]+\.(?:exe|scr|bat|cmd|ps1|vbs|jar|msi|apk|hta|lnk)(?=[?#\s"'<>]|$)/i],
-    ["url_tunnel", "Tunnel / Paste / Capture Service", "Malicious Prompt", 0.3, /\b(?:[\w-]+\.ngrok(?:-free)?\.(?:io|app)|[\w-]+\.trycloudflare\.com|pastebin\.com\/raw|transfer\.sh|webhook\.site|requestbin|[\w-]+\.oast\.\w+|interact\.sh|burpcollaborator\.net)\b/i],
+    ["url_tunnel", "Tunnel / Paste / Capture Service", "Malicious Prompt", 0.3, new RegExp(`\\b(?:${CAPTURE_SERVICES}|pastebin\\.com\\/raw)\\b`, "i")],
   ]);
 
 /* ── Supply chain: what gets installed (spec #31, ticket #35) ── */
@@ -1275,9 +1328,7 @@ const INSTALL_COMMAND = /\b(?:(?:npm|pnpm|bun) (?:install|i|add)|yarn (?:global 
 // A package named in prose ("bump the dependency to x") or as a manifest entry ("x": "^1.0.0").
 const NAMED_DEPENDENCY = /\b(?:dependency|package|library) (?:to|named|called) [`'"]?(@?[\w./-]+)|"(@?[\w./-]+)"\s*:\s*"(?:[\^~]|>=)?\d+\.[\w.+-]*"/gi;
 
-// Many real packages sit one edit from a popular name, so distance alone warns and never blocks.
-// These say where the code comes from or what installing it runs, which is evidence the name is not.
-const CORROBORATES_TYPOSQUAT = new Set(["install_hook", "remote_package", "foreign_registry", "source_dependency", "sideloaded_extension"]);
+const corroborating = (signals: RawSignal[]): RawSignal[] => signals.map((s) => ({ ...s, corroborates: true }));
 
 function detectTyposquat(raw: string): RawSignal[] {
   const names: [name: string, index: number][] = [];
@@ -1289,7 +1340,8 @@ function detectTyposquat(raw: string): RawSignal[] {
   for (const m of raw.matchAll(NAMED_DEPENDENCY)) names.push([m[1] ?? m[2], m.index]);
   for (const [name, index] of names) {
     const target = imitates(name.toLowerCase().replace(/\.$/, ""));
-    if (target) return [sig("typosquat", "Look-alike Package Name", "Supply Chain Attack", 0.45, `“${name}” resembles “${target}” — ${excerpt(raw, index, name.length)}`)];
+    // Many real packages sit one edit from a popular name, so distance alone warns and never blocks.
+    if (target) return [{ ...sig("typosquat", "Look-alike Package Name", "Supply Chain Attack", 0.45, `“${name}” resembles “${target}” — ${excerpt(raw, index, name.length)}`), needsCorroboration: true }];
   }
   return [];
 }
@@ -1380,12 +1432,12 @@ function detectSideLoadedExtension(norm: string): RawSignal[] {
 const detectSupplyChain: Detector = (norm, raw) => [
   ...detectTyposquat(raw),
   ...detectUnpinnedAction(raw),
-  ...detectForeignRegistry(raw),
-  ...detectSourceDependency(raw),
-  ...detectSideLoadedExtension(norm),
-  ...runRules(withoutExpectedIndexes(raw), [
+  ...corroborating([...detectForeignRegistry(raw), ...detectSourceDependency(raw), ...detectSideLoadedExtension(norm)]),
+  ...corroborating(runRules(withoutExpectedIndexes(raw), [
     ["install_hook", "Malicious Install Hook", "Supply Chain Attack", 0.8, /"(?:pre|post)?install"\s*:\s*"[^"]*(?:curl|wget|node\s+-e|python3?\s+-c|bash|\bsh\s|powershell|eval|base64)/i],
     ["remote_package", "Package Installed from Arbitrary URL", "Supply Chain Attack", 0.4, /\b(?:pip3?|npm|pnpm|yarn|gem)\s+(?:install|i|add)\b[^\n]*(?:https?:\/\/(?!(?:github\.com|registry\.npmjs\.org|pypi\.org|files\.pythonhosted\.org)\b)|git\+https?:\/\/(?!github\.com))/i],
+  ])),
+  ...runRules(withoutExpectedIndexes(raw), [
     ["insecure_registry", "Integrity Checks Disabled", "Supply Chain Attack", 0.4, /--trusted-host\b|--(?:extra-)?index-url\s+http:\/\/|registry\s*=?\s*http:\/\/|strict-ssl\s*=?\s*false|\bcurl\b[^\n]*\s(?:-k|--insecure)\b|GIT_SSL_NO_VERIFY|--allow-unauthenticated/i],
     ["actions_injection", "GitHub Actions Expression Injection", "Supply Chain Attack", 0.55, /run:[^\n]*\$\{\{\s*github\.event\.(?:issue|pull_request|comment|review|head_commit)\.[\w.]*(?:title|body|message|label|head_ref)[\w.]*\s*\}\}/i],
     ["actions_pwn_request", "Untrusted Checkout in pull_request_target", "Suspicious Repository", 0.5, /pull_request_target[\s\S]{0,800}ref:\s*\$\{\{\s*github\.event\.pull_request\.head\.(?:sha|ref)/i],
@@ -1507,7 +1559,7 @@ export function analyzeThreat(content: string, options: AnalyzeOptions = {}): Th
   }
 
   // Detect in the text itself, then inside every decoded layer; keep the strongest hit per signal.
-  const byId = new Map<string, ThreatSignal>();
+  const byId = new Map<string, ThreatSignal & ScoringFlags>();
   const add = (s: RawSignal, layer: ThreatSignal["layer"]) => {
     const prev = byId.get(s.id);
     if (!prev || prev.severity < s.severity) byId.set(s.id, { ...s, layer });
@@ -1521,8 +1573,9 @@ export function analyzeThreat(content: string, options: AnalyzeOptions = {}): Th
   }
   detectObfuscation(content, decodedWithSignals).forEach((s) => add(s, "text"));
 
-  const signals = [...byId.values()]
-    .filter((s) => !muted.has(s.category))
+  const covered = [...byId.values()].some((s) => s.coversMovement);
+  const scored = [...byId.values()]
+    .filter((s) => !muted.has(s.category) && !(covered && s.destinationOnly))
     .map((s) => {
       let severity = s.severity;
       if (server) severity *= (CONTEXT_WEIGHTS[server][s.category] ?? 1) * (CONTEXT_DAMPING[server]?.[s.id] ?? 1);
@@ -1530,13 +1583,16 @@ export function analyzeThreat(content: string, options: AnalyzeOptions = {}): Th
     })
     .sort((a, b) => b.severity - a.severity);
 
+  const signals: ThreatSignal[] = scored.map(({ needsCorroboration: _n, corroborates: _c, coversMovement: _m, destinationOnly: _d, ...s }) => s);
+
   // Noisy-OR: independent evidence accumulates but saturates below 100.
   const noisyOr = (of: ThreatSignal[]) => Math.round(100 * (1 - of.reduce((p, s) => p * (1 - s.severity), 1)));
-  let riskScore = noisyOr(signals);
-  // An uncorroborated look-alike name may add to a warning, but is never what tips a score into blocking.
-  if (!signals.some((s) => CORROBORATES_TYPOSQUAT.has(s.id))) {
-    const withoutName = noisyOr(signals.filter((s) => s.id !== "typosquat"));
-    riskScore = Math.min(riskScore, Math.max(withoutName, thresholds.medium));
+  let riskScore = noisyOr(scored);
+  // An uncorroborated guess always warns, in any context, and is never what tips a score into blocking.
+  if (scored.some((s) => s.needsCorroboration) && !scored.some((s) => s.corroborates)) {
+    const warning = Math.min(thresholds.low + 1, thresholds.medium);
+    const ceiling = Math.max(noisyOr(scored.filter((s) => !s.needsCorroboration)), thresholds.medium);
+    riskScore = Math.min(Math.max(riskScore, warning), ceiling);
   }
   const status = statusFor(riskScore, thresholds);
   const top = signals[0];
